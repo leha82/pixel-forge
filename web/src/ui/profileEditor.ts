@@ -3,7 +3,7 @@ import { LIMITS, normalizeHex, type ProfileData } from '../core/profile';
 import { MAX_CANVAS_SIZE, MIN_CANVAS_SIZE } from '../core/resize';
 import { ICONS } from './icons';
 
-export type EditorTab = 'basic' | 'palette' | 'size';
+export type EditorTab = 'basic' | 'palette' | 'size' | 'export';
 
 export interface ProfileEditorOptions {
   mode: 'create' | 'edit';
@@ -22,6 +22,7 @@ const TABS: ReadonlyArray<{ tab: EditorTab; label: string }> = [
   { tab: 'basic', label: '기본' },
   { tab: 'palette', label: '팔레트' },
   { tab: 'size', label: '크기' },
+  { tab: 'export', label: '내보내기' },
 ];
 
 function escapeHtml(value: string): string {
@@ -112,7 +113,7 @@ export class ProfileEditor {
       <form method="dialog" class="dialog-body" data-editor-form novalidate>
         <header class="dialog-head">
           <h2 id="profile-editor-title">${title}</h2>
-          <p class="muted">작품마다 다른 팔레트·크기 규칙을 묶어 둡니다. 이 브라우저에 저장됩니다.</p>
+          <p class="muted">작품마다 다른 팔레트·크기·내보내기 규칙을 묶어 둡니다. 이 브라우저에 저장됩니다.</p>
         </header>
         <div class="tabs dialog-tabs" role="tablist" aria-label="프로필 항목">
           ${TABS.map(
@@ -163,7 +164,8 @@ export class ProfileEditor {
     panel.setAttribute('aria-labelledby', `tab-${tab}`);
     if (tab === 'basic') this.renderBasic(panel);
     else if (tab === 'palette') this.renderPalette(panel);
-    else this.renderSize(panel);
+    else if (tab === 'size') this.renderSize(panel);
+    else this.renderExport(panel);
   }
 
   // ── 기본 ──
@@ -350,6 +352,61 @@ export class ProfileEditor {
       this.bindRowButtons(li, presets, i, () => this.renderSize(panel), '[data-preset-list]', '.size-w', panel);
       list.append(li);
     });
+  }
+
+  // ── 내보내기 ──
+  private renderExport(panel: HTMLElement): void {
+    const spec = this.draft.export;
+    panel.innerHTML = `
+      <p class="muted">스프라이트 시트로 내보낼 때 쓰는 규격입니다. 같은 프로필의 작품은 모두 같은 규격으로 나갑니다.</p>
+      <div class="field-row">
+        <label class="field">
+          <span class="field-label">시트 열 수</span>
+          <input type="number" class="num-input mono" min="1" max="64" step="1" data-columns />
+        </label>
+        <label class="field">
+          <span class="field-label">프레임 간격 (px)</span>
+          <input type="number" class="num-input mono" min="0" max="16" step="1" data-padding />
+        </label>
+        <label class="field grow">
+          <span class="field-label">JSON 형식</span>
+          <select class="text-input" data-format disabled>
+            <option value="pixel-forge-v1">pixel-forge-v1 (초안)</option>
+          </select>
+        </label>
+      </div>
+      <label class="field">
+        <span class="field-label">프레임 이름 규칙</span>
+        <input type="text" class="text-input mono" maxlength="80" data-pattern />
+        <span class="muted"><span class="mono">{animation}</span> 애니메이션 이름 · <span class="mono">{index}</span> 애니메이션 안 순번(1부터) · <span class="mono">{frame}</span> 시트 안 순번(0부터)</span>
+        <span class="muted" data-pattern-preview></span>
+      </label>
+      <p class="muted">간격은 프레임 사이에만 둡니다. 게임 엔진별 JSON 형식은 5단계에서 추가합니다.</p>
+    `;
+    const q = <T extends Element>(sel: string) => panel.querySelector<T>(sel)!;
+    const columns = q<HTMLInputElement>('[data-columns]');
+    const padding = q<HTMLInputElement>('[data-padding]');
+    const pattern = q<HTMLInputElement>('[data-pattern]');
+    const preview = q<HTMLElement>('[data-pattern-preview]');
+    columns.value = String(spec.sheetColumns);
+    padding.value = String(spec.framePadding);
+    pattern.value = spec.frameNamePattern;
+    const showPreview = () => {
+      const fill = (animation: string, index: number, frame: number) =>
+        spec.frameNamePattern.replaceAll('{animation}', animation).replaceAll('{index}', String(index)).replaceAll('{frame}', String(frame));
+      preview.textContent = `예: ${fill('대기', 1, 0)}, ${fill('대기', 2, 1)}, ${fill('걷기', 1, 2)}`;
+    };
+    columns.addEventListener('input', () => {
+      if (Number.isFinite(columns.valueAsNumber)) spec.sheetColumns = columns.valueAsNumber;
+    });
+    padding.addEventListener('input', () => {
+      if (Number.isFinite(padding.valueAsNumber)) spec.framePadding = padding.valueAsNumber;
+    });
+    pattern.addEventListener('input', () => {
+      spec.frameNamePattern = pattern.value;
+      showPreview();
+    });
+    showPreview();
   }
 
   // ── 목록 행 공통: 위·아래·삭제 ──

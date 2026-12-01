@@ -1075,3 +1075,77 @@ textarea:focus-visible {
   height: 16px;
   accent-color: var(--accent);
 }
+
+/* ── 내보내기 창·선택지 ── */
+.choice-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 16px;
+  padding: 0;
+  border: none;
+}
+
+.choice-group.inline {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.choice-group:disabled {
+  opacity: 0.45;
+}
+
+.choice-group legend {
+  margin-bottom: 6px;
+  padding: 0;
+}
+
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.choice > span {
+  display: flex;
+  flex-direction: column;
+}
+
+.choice input {
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+
+.field-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.field-row .grow {
+  flex: 1;
+  min-width: 180px;
+}
+
+select.text-input {
+  min-width: 140px;
+}
+
+.export-preview {
+  display: grid;
+  place-items: center;
+  min-height: 120px;
+  padding: 12px;
+  overflow: auto;
+  background: var(--bg-deepest);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+}
+
+.export-preview canvas {
+  image-rendering: pixelated;
+  background: repeating-conic-gradient(#262a32 0 25%, #2e333c 0 50%) 0 0 / 16px 16px;
+}

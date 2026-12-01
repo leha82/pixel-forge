@@ -16,6 +16,8 @@ import {
 import type { ProfileLibrary } from '../storage/profileLibrary';
 import type { Tool, ToolContext } from '../tools/tool';
 import { TOOLS } from '../tools/tools';
+import { downloadText } from './download';
+import { ExportDialog } from './exportDialog';
 import { CanvasView, GRID_MIN_ZOOM, ZOOM_STEPS, fitZoomIndex, type OnionLayer } from './canvasView';
 import { FramePanel } from './framePanel';
 import { ICONS } from './icons';
@@ -54,16 +56,6 @@ function query<T extends Element>(root: ParentNode, selector: string): T {
   return el;
 }
 
-/** 텍스트를 파일로 내려받게 한다. */
-function download(fileName: string, text: string, type = 'application/json'): void {
-  const url = URL.createObjectURL(new Blob([text], { type }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  a.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 export interface AppOptions {
   /** false면 브라우저 저장소를 못 써서 프로필이 새로고침하면 사라진다. */
   persistent: boolean;
@@ -89,6 +81,7 @@ export class App {
   private readonly palettePanel: PalettePanel;
   private readonly profileMenu: ProfileMenu;
   private readonly profileEditor: ProfileEditor;
+  private readonly exportDialog: ExportDialog;
   private readonly library: ProfileLibrary;
   /** 현재 프로필 팔레트의 색 */
   private paletteColors: Color[] = [];
@@ -250,6 +243,11 @@ export class App {
       command: (command) => this.runProfileCommand(command),
     });
     this.profileEditor = new ProfileEditor(root, { save: (data, mode) => this.saveProfile(data, mode) });
+    this.exportDialog = new ExportDialog(root, { done: (message) => this.showToast(message) });
+    query(root, '[data-action="export"]').addEventListener('click', () => {
+      this.stopPlayback();
+      this.exportDialog.open(this.doc, this.library.current);
+    });
 
     this.buildToolbar();
     this.buildSizeBar();
@@ -306,7 +304,7 @@ export class App {
         <div class="topbar-right">
           <span class="chip"><span class="dot dot-idle"></span>저장 · 준비 중</span>
           <span class="chip"><span class="dot dot-idle"></span>연구실 GPU · 준비 중</span>
-          <button type="button" class="btn" disabled title="준비 중">내보내기</button>
+          <button type="button" class="btn" data-action="export" title="PNG · 스프라이트 시트 + JSON">내보내기</button>
           <span class="avatar" aria-label="계정 (준비 중)" title="계정 (준비 중)"></span>
         </div>
       </header>
@@ -483,7 +481,7 @@ export class App {
     });
 
     window.addEventListener('keydown', (e) => {
-      if (isTypingTarget(e.target) || this.profileEditor.isOpen) return;
+      if (isTypingTarget(e.target) || this.profileEditor.isOpen || this.exportDialog.isOpen) return;
       if (e.target instanceof HTMLElement && e.target.closest('[role="menu"]')) return;
       const key = e.key.toLowerCase();
       const mod = e.ctrlKey || e.metaKey;
@@ -615,7 +613,7 @@ export class App {
         break;
       case 'export': {
         const { fileName, json } = this.library.exportJson(current.id);
-        download(fileName, json);
+        downloadText(fileName, json);
         this.showToast(`"${fileName}" 파일로 내보냈습니다.`);
         break;
       }
