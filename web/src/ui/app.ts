@@ -2,13 +2,41 @@ import { colorToHex, hexToColor, type Color } from '../core/color';
 import { EditRecorder } from '../core/edit';
 import { History } from '../core/history';
 import { PixelImage } from '../core/pixelImage';
+import {
+  MAX_CANVAS_SIZE,
+  MIN_CANVAS_SIZE,
+  clampCanvasSize,
+  countLostPixels,
+  planResize,
+  resizeImage,
+  type ResizeMode,
+} from '../core/resize';
 import type { Tool, ToolContext } from '../tools/tool';
 import { TOOLS } from '../tools/tools';
 import { CanvasView, GRID_MIN_ZOOM, ZOOM_STEPS, fitZoomIndex } from './canvasView';
 import { ICONS } from './icons';
 
-/** 1-a에서는 캔버스 크기를 바꿀 수 없다(1-b에서 추가). */
 const INITIAL_SIZE = { width: 16, height: 24 } as const;
+
+interface SizePreset {
+  readonly width: number;
+  readonly height: number;
+  readonly label: string;
+}
+
+/** 캔버스 크기 프리셋. 1-c부터는 현재 작업 프로필의 `canvasPresets`에서 가져온다. */
+const SIZE_PRESETS: readonly SizePreset[] = [
+  { width: 16, height: 24, label: '16×24' },
+  { width: 32, height: 48, label: '32×48' },
+  { width: 64, height: 96, label: '64×96' },
+  { width: 128, height: 192, label: '128×192' },
+  { width: 32, height: 32, label: '32×32 타일' },
+];
+
+const RESIZE_MODES: ReadonlyArray<{ mode: ResizeMode; label: string; hint: string }> = [
+  { mode: 'scale', label: '그림 함께 확대', hint: '그림을 정수 배율로 키웁니다. 줄일 때는 잘라냅니다.' },
+  { mode: 'extend', label: '캔버스만 넓히기', hint: '그림 크기는 그대로 두고 캔버스만 바꿉니다.' },
+];
 const INITIAL_COLOR = '#000000';
 /** 처음 배율을 정할 때 캔버스 둘레에 남길 여백(px) */
 const FIT_MARGIN = 48;
@@ -34,7 +62,7 @@ function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 export class App {
-  private readonly image = new PixelImage(INITIAL_SIZE.width, INITIAL_SIZE.height);
+  private image = new PixelImage(INITIAL_SIZE.width, INITIAL_SIZE.height);
   private readonly history = new History();
   private readonly view: CanvasView;
   private readonly root: HTMLElement;
@@ -42,8 +70,11 @@ export class App {
   private activeTool: Tool = TOOLS[0]!;
   private zoomIndex = 0;
   private stroking = false;
+  private resizeMode: ResizeMode = 'scale';
 
   private readonly toolButtons = new Map<Tool, HTMLButtonElement>();
+  private readonly presetButtons = new Map<SizePreset, HTMLButtonElement>();
+  private readonly modeButtons = new Map<ResizeMode, HTMLButtonElement>();
   private readonly els: {
     viewport: HTMLElement;
     zoomLabel: HTMLElement;
@@ -55,6 +86,10 @@ export class App {
     redo: HTMLButtonElement;
     colorInput: HTMLInputElement;
     colorHex: HTMLElement;
+    resolution: HTMLElement;
+    sizeForm: HTMLFormElement;
+    sizeWidth: HTMLInputElement;
+    sizeHeight: HTMLInputElement;
   };
 
   constructor(root: HTMLElement) {
@@ -71,6 +106,10 @@ export class App {
       redo: query(root, '[data-action="redo"]'),
       colorInput: query(root, '[data-color-input]'),
       colorHex: query(root, '[data-color-hex]'),
+      resolution: query(root, '[data-resolution]'),
+      sizeForm: query(root, '[data-size-form]'),
+      sizeWidth: query(root, '[data-size-width]'),
+      sizeHeight: query(root, '[data-size-height]'),
     };
 
     this.view = new CanvasView(this.image, {
@@ -96,18 +135,16 @@ export class App {
     query(root, '.canvas-frame').append(this.view.element);
 
     this.buildToolbar();
+    this.buildSizeBar();
     this.bindControls();
     this.setColor(this.color);
     this.selectTool(this.activeTool);
+    this.setResizeMode(this.resizeMode);
+    this.updateSizeControls();
     this.updateHistoryButtons();
 
     // 레이아웃이 잡힌 뒤 화면에 맞는 배율로 시작한다.
-    requestAnimationFrame(() => {
-      const { clientWidth, clientHeight } = this.els.viewport;
-      this.setZoomIndex(
-        fitZoomIndex(this.image.width, this.image.height, clientWidth - FIT_MARGIN, clientHeight - FIT_MARGIN),
-      );
-    });
+    requestAnimationFrame(() => this.fitZoom());
   }
 
   private readonly toolContext: ToolContext = this.createToolContext();
@@ -137,7 +174,7 @@ export class App {
         <div class="topbar-left">
           <span class="logo">pixel-forge</span>
           <span class="path">새 작품</span>
-          <span class="resolution mono">${width} × ${height}</span>
+          <span class="resolution mono" data-resolution>${width} × ${height}</span>
         </div>
         <div class="topbar-right">
           <span class="chip"><span class="dot dot-idle"></span>저장 · 준비 중</span>
@@ -161,8 +198,19 @@ export class App {
         <main class="center">
           <div class="bar size-bar">
             <span class="bar-label">캔버스 크기</span>
-            <span class="mono">${width} × ${height}</span>
-            <span class="muted">크기 변경은 준비 중</span>
+            <div class="preset-group" role="group" aria-label="크기 프리셋" data-presets></div>
+            <span class="bar-sep"></span>
+            <form class="size-form" data-size-form novalidate>
+              <label class="bar-label" for="size-width">가로</label>
+              <input id="size-width" class="num-input mono" type="number" inputmode="numeric" min="${MIN_CANVAS_SIZE}" max="${MAX_CANVAS_SIZE}" step="1" data-size-width />
+              <span class="muted" aria-hidden="true">×</span>
+              <label class="bar-label" for="size-height">세로</label>
+              <input id="size-height" class="num-input mono" type="number" inputmode="numeric" min="${MIN_CANVAS_SIZE}" max="${MAX_CANVAS_SIZE}" step="1" data-size-height />
+              <button type="submit" class="btn btn-small" title="${MIN_CANVAS_SIZE}~${MAX_CANVAS_SIZE} 픽셀 (Enter)">적용</button>
+            </form>
+            <span class="bar-sep"></span>
+            <span class="bar-label" id="resize-mode-label">바꿀 때</span>
+            <div class="segmented" role="radiogroup" aria-labelledby="resize-mode-label" data-resize-modes></div>
           </div>
 
           <div class="bar zoom-bar">
@@ -235,6 +283,56 @@ export class App {
     }
   }
 
+  private buildSizeBar(): void {
+    const presets = query<HTMLElement>(this.root, '[data-presets]');
+    for (const preset of SIZE_PRESETS) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'chip-btn mono';
+      button.textContent = preset.label;
+      button.title = `${preset.width} × ${preset.height}`;
+      button.addEventListener('click', () => this.resizeCanvas(preset.width, preset.height));
+      presets.append(button);
+      this.presetButtons.set(preset, button);
+    }
+
+    const modes = query<HTMLElement>(this.root, '[data-resize-modes]');
+    for (const { mode, label, hint } of RESIZE_MODES) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'segment';
+      button.setAttribute('role', 'radio');
+      button.textContent = label;
+      button.title = hint;
+      button.addEventListener('click', () => this.setResizeMode(mode));
+      modes.append(button);
+      this.modeButtons.set(mode, button);
+    }
+    // 라디오 그룹 키보드 조작: 방향키로 선택을 옮긴다.
+    modes.addEventListener('keydown', (e) => {
+      const forward = e.key === 'ArrowRight' || e.key === 'ArrowDown';
+      const backward = e.key === 'ArrowLeft' || e.key === 'ArrowUp';
+      if (!forward && !backward) return;
+      e.preventDefault();
+      const count = RESIZE_MODES.length;
+      const index = RESIZE_MODES.findIndex((m) => m.mode === this.resizeMode);
+      const next = RESIZE_MODES[(index + (forward ? 1 : -1) + count) % count]!;
+      this.setResizeMode(next.mode);
+      this.modeButtons.get(next.mode)?.focus();
+    });
+
+    this.els.sizeForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const width = clampCanvasSize(this.els.sizeWidth.valueAsNumber);
+      const height = clampCanvasSize(this.els.sizeHeight.valueAsNumber);
+      if (width === null || height === null) {
+        this.updateSizeControls(); // 숫자가 아니면 현재 크기로 되돌린다.
+        return;
+      }
+      this.resizeCanvas(width, height);
+    });
+  }
+
   private bindControls(): void {
     this.els.zoomOut.addEventListener('click', () => this.setZoomIndex(this.zoomIndex - 1));
     this.els.zoomIn.addEventListener('click', () => this.setZoomIndex(this.zoomIndex + 1));
@@ -297,15 +395,76 @@ export class App {
     this.els.gridNote.textContent = this.view.gridVisible ? '격자 표시 중' : `격자는 ${GRID_MIN_ZOOM}px 이상에서 표시`;
   }
 
+  /** 화면에 그림 전체가 들어가는 가장 큰 배율로 맞춘다. */
+  private fitZoom(): void {
+    const { clientWidth, clientHeight } = this.els.viewport;
+    this.setZoomIndex(
+      fitZoomIndex(this.image.width, this.image.height, clientWidth - FIT_MARGIN, clientHeight - FIT_MARGIN),
+    );
+  }
+
+  private setResizeMode(mode: ResizeMode): void {
+    this.resizeMode = mode;
+    for (const [m, button] of this.modeButtons) {
+      const checked = m === mode;
+      button.setAttribute('aria-checked', String(checked));
+      button.tabIndex = checked ? 0 : -1;
+    }
+  }
+
+  /** 캔버스 크기를 바꾼다. 칠한 픽셀이 잘리면 먼저 묻는다. */
+  private resizeCanvas(width: number, height: number): void {
+    if (this.stroking) return;
+    const before = this.image;
+    if (width === before.width && height === before.height) {
+      this.updateSizeControls();
+      return;
+    }
+    const plan = planResize(before.width, before.height, width, height, this.resizeMode);
+    const lost = countLostPixels(before, plan);
+    if (lost > 0 && !window.confirm(`칠한 픽셀 ${lost}개가 잘립니다. 계속할까요?`)) {
+      this.updateSizeControls();
+      return;
+    }
+    const after = resizeImage(before, plan);
+    this.history.pushResize(before, after);
+    this.showImage(after);
+    this.updateHistoryButtons();
+  }
+
+  /** 편집할 그림을 바꿔 끼우고, 크기가 달라졌으면 배율과 크기 표시를 갱신한다. */
+  private showImage(image: PixelImage): void {
+    const sizeChanged = image.width !== this.image.width || image.height !== this.image.height;
+    this.image = image;
+    this.view.setImage(image);
+    this.view.render();
+    if (sizeChanged) {
+      this.updateSizeControls();
+      this.fitZoom();
+    }
+  }
+
+  private updateSizeControls(): void {
+    const { width, height } = this.image;
+    this.els.resolution.textContent = `${width} × ${height}`;
+    this.els.sizeWidth.value = String(width);
+    this.els.sizeHeight.value = String(height);
+    for (const [preset, button] of this.presetButtons) {
+      button.setAttribute('aria-pressed', String(preset.width === width && preset.height === height));
+    }
+  }
+
   private undo(): void {
     if (this.stroking) return;
-    if (this.history.undo(this.image)) this.view.render();
+    const image = this.history.undo(this.image);
+    if (image) this.showImage(image);
     this.updateHistoryButtons();
   }
 
   private redo(): void {
     if (this.stroking) return;
-    if (this.history.redo(this.image)) this.view.render();
+    const image = this.history.redo(this.image);
+    if (image) this.showImage(image);
     this.updateHistoryButtons();
   }
 

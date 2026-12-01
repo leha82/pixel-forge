@@ -21,26 +21,37 @@ export interface CanvasPointerHandlers {
 /** 그림을 정수 배율로 확대해 보여 주고, 마우스 입력을 캔버스 픽셀 좌표로 바꿔 넘긴다. */
 export class CanvasView {
   readonly element: HTMLCanvasElement;
-  private readonly image: PixelImage;
+  private image: PixelImage;
   private readonly source: HTMLCanvasElement;
-  private readonly imageData: ImageData;
+  private imageData: ImageData;
   private zoom: number = ZOOM_STEPS[0];
   private pressedPointer: number | null = null;
 
   constructor(image: PixelImage, handlers: CanvasPointerHandlers) {
-    this.image = image;
     this.element = document.createElement('canvas');
     this.element.className = 'pixel-canvas';
     this.element.setAttribute('role', 'img');
-    this.element.setAttribute('aria-label', `도트 캔버스 ${image.width} × ${image.height}`);
 
     // 원본 크기 그대로의 그림. 화면에는 이것을 보간 없이 확대해서 그린다.
     this.source = document.createElement('canvas');
-    this.source.width = image.width;
-    this.source.height = image.height;
-    this.imageData = new ImageData(image.data, image.width, image.height);
+    this.image = image;
+    this.imageData = this.attach(image);
 
     this.bindPointer(handlers);
+  }
+
+  /** 보여 줄 그림을 바꾼다(크기 변경, 크기 변경 실행 취소). 다시 그리는 것은 부르는 쪽에서 한다. */
+  setImage(image: PixelImage): void {
+    if (image === this.image) return;
+    this.image = image;
+    this.imageData = this.attach(image);
+  }
+
+  private attach(image: PixelImage): ImageData {
+    this.source.width = image.width;
+    this.source.height = image.height;
+    this.element.setAttribute('aria-label', `도트 캔버스 ${image.width} × ${image.height}`);
+    return new ImageData(image.data, image.width, image.height);
   }
 
   get zoomLevel(): number {

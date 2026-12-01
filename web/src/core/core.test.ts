@@ -5,6 +5,7 @@ import { floodFill } from './fill';
 import { History } from './history';
 import { linePoints } from './line';
 import { PixelImage } from './pixelImage';
+import { clampCanvasSize, countLostPixels, fitScale, planResize, resizeImage } from './resize';
 
 const RED = hexToColor('#ff0000');
 const BLUE = hexToColor('#0000ff');
@@ -121,9 +122,9 @@ describe('EditRecorder + History', () => {
     history.push(recorder.finish()!);
     expect(rowsOf(image)).toEqual(['RBRR']);
 
-    expect(history.undo(image)).toBe(true);
+    expect(history.undo(image)).toBe(image);
     expect(rowsOf(image)).toEqual(['....']);
-    expect(history.redo(image)).toBe(true);
+    expect(history.redo(image)).toBe(image);
     expect(rowsOf(image)).toEqual(['RBRR']);
   });
 
@@ -170,5 +171,89 @@ describe('EditRecorder + History', () => {
     while (history.undo(image)) undone++;
     expect(undone).toBe(3);
     expect(image.get(1, 0)).toBe(RED); // 버려진 기록은 되돌릴 수 없다
+    expect(history.undo(image)).toBeNull();
+  });
+});
+
+describe('resize', () => {
+  it('입력값을 반올림하고 8~256으로 자른다', () => {
+    expect(clampCanvasSize(3)).toBe(8);
+    expect(clampCanvasSize(999)).toBe(256);
+    expect(clampCanvasSize(31.6)).toBe(32);
+    expect(clampCanvasSize(Number.NaN)).toBeNull();
+  });
+
+  it('새 캔버스에 들어가는 가장 큰 정수 배율을 고른다', () => {
+    expect(fitScale(16, 24, 64, 96)).toBe(4);
+    expect(fitScale(16, 24, 32, 32)).toBe(1);
+    expect(fitScale(16, 24, 128, 192)).toBe(8);
+    expect(fitScale(16, 24, 8, 8)).toBe(1); // 줄일 때는 축소하지 않는다
+  });
+
+  it('그림 함께 확대: 정수 배율로 키워 아래쪽·가운데에 둔다', () => {
+    const src = imageFrom(['R.', '.B']);
+    const plan = planResize(2, 2, 5, 6, 'scale'); // 배율 2, 가로 여백 1은 오른쪽으로
+    expect(plan).toMatchObject({ scale: 2, offsetX: 0, offsetY: 2 });
+    expect(rowsOf(resizeImage(src, plan))).toEqual([
+      '.....',
+      '.....',
+      'RR...',
+      'RR...',
+      '..BB.',
+      '..BB.',
+    ]);
+  });
+
+  it('캔버스만 넓히기: 그림 크기는 그대로, 아래쪽·가운데에 둔다', () => {
+    const src = imageFrom(['RB', 'BR']);
+    const plan = planResize(2, 2, 6, 3, 'extend');
+    expect(rowsOf(resizeImage(src, plan))).toEqual(['......', '..RB..', '..BR..']);
+  });
+
+  it('줄일 때는 아래쪽·가운데를 남기고 잘라내며, 잘리는 칠한 픽셀 수를 센다', () => {
+    const src = imageFrom(['R..B', '.RR.', 'B..R']);
+    const plan = planResize(4, 3, 2, 2, 'scale');
+    expect(plan).toMatchObject({ scale: 1, offsetX: -1, offsetY: -1 });
+    expect(rowsOf(resizeImage(src, plan))).toEqual(['RR', '..']);
+    expect(countLostPixels(src, plan)).toBe(4); // 맨 윗줄 R·B, 아랫줄 양 끝 B·R
+  });
+
+  it('넓혔다가 다시 줄이면 원래 그림으로 돌아온다', () => {
+    const src = imageFrom(['RB.', '.BR']);
+    const wide = resizeImage(src, planResize(3, 2, 4, 3, 'extend'));
+    const back = resizeImage(wide, planResize(4, 3, 3, 2, 'extend'));
+    expect(rowsOf(back)).toEqual(['RB.', '.BR']);
+  });
+
+  it('크기 변경도 한 번에 되돌리고, 앞뒤 획 기록이 이어진다', () => {
+    const history = new History();
+    const small = imageFrom(['..']);
+    const paint = (image: PixelImage, x: number, color: number) => {
+      const r = new EditRecorder(image);
+      r.paint(x, 0, color);
+      history.push(r.finish()!);
+    };
+
+    paint(small, 0, RED);
+    const big = resizeImage(small, planResize(2, 1, 4, 1, 'extend'));
+    history.pushResize(small, big);
+    paint(big, 3, BLUE);
+    expect(rowsOf(big)).toEqual(['.R.B']);
+
+    let current = history.undo(big)!; // 파랑 획
+    expect(current).toBe(big);
+    expect(rowsOf(big)).toEqual(['.R..']);
+    current = history.undo(current)!; // 크기 변경
+    expect(current).toBe(small);
+    expect(rowsOf(current)).toEqual(['R.']);
+    current = history.undo(current)!; // 빨강 획
+    expect(rowsOf(current)).toEqual(['..']);
+
+    current = history.redo(current)!;
+    current = history.redo(current)!;
+    expect(current).toBe(big);
+    current = history.redo(current)!;
+    expect(rowsOf(current)).toEqual(['.R.B']);
+    expect(history.canRedo).toBe(false);
   });
 });
