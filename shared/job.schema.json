@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pixel-forge/shared/job.schema.json",
+  "title": "AI 작업 문서 (Firestore jobs/{jobId}) — 초안",
+  "type": "object",
+  "required": ["uid", "type", "params", "status", "createdAt"],
+  "properties": {
+    "uid": { "type": "string", "description": "요청한 사용자" },
+    "type": {
+      "type": "string",
+      "enum": ["generate", "edit", "photo2pixel", "icon", "cleanup"]
+    },
+    "prompt": { "type": "string", "description": "사용자 입력" },
+    "promptExpanded": { "type": "string", "description": "보강된 프롬프트" },
+    "baseLayerPath": { "type": "string", "description": "참조 편집의 기준 스프라이트 Storage 경로 (edit)" },
+    "refPaths": {
+      "type": "array",
+      "items": { "type": "string" },
+      "maxItems": 4,
+      "description": "첨부 이미지·스타일 레퍼런스 경로 (기준 포함 최대 4장)"
+    },
+    "maskPath": { "type": "string", "description": "편집 영역 마스크 PNG 경로 (edit)" },
+    "params": {
+      "type": "object",
+      "required": ["width", "height", "count", "profileId"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 8, "maximum": 256 },
+        "height": { "type": "integer", "minimum": 8, "maximum": 256 },
+        "count": { "type": "integer", "minimum": 1, "maximum": 4, "default": 4 },
+        "profileId": {
+          "type": "string",
+          "description": "사용할 작업 프로필 ID (users/{uid}/profiles/{profileId}). 워커는 여기서 팔레트·세계관 설정·프롬프트 규칙·레퍼런스를 읽는다"
+        },
+        "seed": { "type": "integer" }
+      }
+    },
+    "status": { "type": "string", "enum": ["queued", "running", "done", "error"] },
+    "resultPaths": { "type": "array", "items": { "type": "string" } },
+    "error": { "type": "string", "description": "실패 사유" },
+    "createdAt": { "description": "Firestore Timestamp" }
+  }
+}
