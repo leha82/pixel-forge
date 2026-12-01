@@ -6,6 +6,17 @@ export interface CanvasSource {
   readonly height: number;
   /** 아래에서 위 순서로 겹쳐 그린다. */
   visibleImages(): readonly PixelImage[];
+  /** 그림 아래에 반투명하게 깔 앞·뒤 프레임 (어니언 스킨) */
+  onionLayers(): readonly OnionLayer[];
+}
+
+export interface OnionLayer {
+  /** 그 프레임의 보이는 레이어 (아래에서 위 순서) */
+  readonly images: readonly PixelImage[];
+  /** 덧칠할 색 (CSS 색) */
+  readonly tint: string;
+  /** 0~1 */
+  readonly opacity: number;
 }
 
 /** 화면 픽셀 크기 단계 (UI.md 배율 바) */
@@ -32,6 +43,8 @@ export class CanvasView {
   private readonly doc: CanvasSource;
   /** 레이어 하나를 원본 크기로 옮겨 두는 곳. 화면에는 이것을 보간 없이 확대해서 겹친다. */
   private readonly source: HTMLCanvasElement;
+  /** 어니언 스킨 한 장을 겹치고 색을 입히는 곳 */
+  private readonly onion: HTMLCanvasElement;
   private zoom: number = ZOOM_STEPS[0];
   private pressedPointer: number | null = null;
 
@@ -41,6 +54,7 @@ export class CanvasView {
     this.element.className = 'pixel-canvas';
     this.element.setAttribute('role', 'img');
     this.source = document.createElement('canvas');
+    this.onion = document.createElement('canvas');
     this.bindPointer(handlers);
   }
 
@@ -74,9 +88,11 @@ export class CanvasView {
       this.element.style.height = `${cssHeight}px`;
       this.element.setAttribute('aria-label', `도트 캔버스 ${width} × ${height}`);
     }
-    if (this.source.width !== width || this.source.height !== height) {
-      this.source.width = width;
-      this.source.height = height;
+    for (const c of [this.source, this.onion]) {
+      if (c.width !== width || c.height !== height) {
+        c.width = width;
+        c.height = height;
+      }
     }
 
     const ctx = this.element.getContext('2d');
@@ -96,13 +112,32 @@ export class CanvasView {
       }
     }
 
-    // 2) 보이는 레이어를 아래부터 겹친다 (보간 없이 정수 배율 확대)
+    // 2) 어니언 스킨: 앞·뒤 프레임을 색을 입혀 반투명하게 깐다
+    const onionCtx = this.onion.getContext('2d');
+    if (onionCtx) {
+      for (const layer of this.doc.onionLayers()) {
+        onionCtx.globalCompositeOperation = 'source-over';
+        onionCtx.clearRect(0, 0, width, height);
+        for (const image of layer.images) {
+          sourceCtx.putImageData(new ImageData(image.data, width, height), 0, 0);
+          onionCtx.drawImage(this.source, 0, 0);
+        }
+        onionCtx.globalCompositeOperation = 'source-atop';
+        onionCtx.fillStyle = layer.tint;
+        onionCtx.fillRect(0, 0, width, height);
+        ctx.globalAlpha = layer.opacity;
+        ctx.drawImage(this.onion, 0, 0, cssWidth, cssHeight);
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    // 3) 보이는 레이어를 아래부터 겹친다 (보간 없이 정수 배율 확대)
     for (const image of this.doc.visibleImages()) {
       sourceCtx.putImageData(new ImageData(image.data, width, height), 0, 0);
       ctx.drawImage(this.source, 0, 0, cssWidth, cssHeight);
     }
 
-    // 3) 격자
+    // 4) 격자
     if (this.gridVisible) {
       ctx.strokeStyle = GRID_COLOR;
       ctx.lineWidth = 1 / dpr;

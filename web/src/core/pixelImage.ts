@@ -38,4 +38,16 @@ export class PixelImage {
   setAt(index: number, color: Color): void {
     this.pixels[index] = color;
   }
+
+  /** 같은 크기·같은 픽셀의 새 그림 */
+  clone(): PixelImage {
+    const copy = new PixelImage(this.width, this.height);
+    copy.data.set(this.data);
+    return copy;
+  }
+
+  /** 칠한 픽셀이 하나도 없는지 */
+  isEmpty(): boolean {
+    return this.pixels.every((c) => c >>> 24 === 0);
+  }
 }

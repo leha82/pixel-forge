@@ -11,7 +11,7 @@ const BLUE = hexToColor('#0000ff');
 
 function setup(width = 8, height = 4, color: Color = RED) {
   const doc = new PixelDocument(width, height);
-  const image = doc.activeLayer.image;
+  const image = doc.activeImage;
   const history = new History();
   const state = { color };
   const ctx: ToolContext = {
@@ -100,7 +100,7 @@ describe('스포이트', () => {
 describe('스포이트 + 레이어', () => {
   it('아래 레이어의 색도 보이는 그대로 집는다', () => {
     const { doc, ctx, state } = setup();
-    doc.activeLayer.image.setAt(doc.activeLayer.image.indexOf(4, 2), BLUE);
+    doc.activeImage.setAt(doc.activeImage.indexOf(4, 2), BLUE);
     doc.addLayer(); // 위에 빈 레이어
     state.color = RED;
     tool('eyedropper').pointerDown(ctx, 4, 2);

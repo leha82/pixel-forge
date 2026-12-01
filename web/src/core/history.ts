@@ -1,4 +1,4 @@
-import type { Layer, LayerState, PixelDocument } from './document';
+import type { Cel, DocState, PixelDocument } from './document';
 import { applyEdit, type PixelEdit } from './edit';
 import type { PixelImage } from './pixelImage';
 
@@ -10,27 +10,38 @@ export interface PixelChange {
   readonly edit: PixelEdit;
 }
 
-/** 크기 변경 때 레이어 하나의 그림이 어떻게 바뀌었는지 */
-export interface LayerImageChange {
-  readonly layer: Layer;
+/** 크기 변경 때 그림(Cel) 하나가 어떻게 바뀌었는지 */
+export interface CelImageChange {
+  readonly cel: Cel;
   readonly before: PixelImage;
   readonly after: PixelImage;
 }
 
+export interface ResizeRecord {
+  readonly changes: readonly CelImageChange[];
+  readonly before: { width: number; height: number };
+  readonly after: { width: number; height: number };
+}
+
 /**
  * 실행 취소 한 단위.
- * - `pixels`: 바뀐 픽셀들(획, 채우기, 팔레트로 색 바꾸기는 여러 레이어를 한 번에)
- * - `resize`: 모든 레이어의 그림을 새 크기의 그림으로 갈아 끼움
- * - `layers`: 레이어 추가·삭제·순서 바꾸기
+ * - `pixels`: 바뀐 픽셀들(획, 채우기, 팔레트로 색 바꾸기는 여러 그림을 한 번에)
+ * - `resize`: 모든 레이어 × 프레임의 그림을 새 크기의 그림으로 갈아 끼움
+ * - `structure`: 레이어·프레임 추가·복제·삭제·순서 바꾸기
  */
 type HistoryEntry =
   | { readonly kind: 'pixels'; readonly changes: readonly PixelChange[] }
-  | { readonly kind: 'resize'; readonly changes: readonly LayerImageChange[] }
-  | { readonly kind: 'layers'; readonly before: LayerState; readonly after: LayerState };
+  | { readonly kind: 'resize'; readonly record: ResizeRecord }
+  | { readonly kind: 'structure'; readonly before: DocState; readonly after: DocState };
+
+/** 되돌리거나 다시 실행한 결과. `images`는 픽셀이 바뀐 그림들(구조 변경이면 비어 있음). */
+export interface UndoResult {
+  readonly images: readonly PixelImage[];
+}
 
 /**
  * 실행 취소·다시 실행 기록. 새 편집이 들어오면 다시 실행 기록은 지운다.
- * 기록은 그림·레이어 객체를 직접 가리킨다. 순서대로만 되돌리므로 각 기록이 가리키는 대상은 그 시점의 상태와 같다.
+ * 기록은 그림·레이어·프레임 객체를 직접 가리킨다. 순서대로만 되돌리므로 각 기록이 가리키는 대상은 그 시점의 상태와 같다.
  */
 export class History {
   private readonly undoStack: HistoryEntry[] = [];
@@ -60,29 +71,27 @@ export class History {
   }
 
   /** 이미 적용된 크기 변경을 기록한다. */
-  pushResize(changes: readonly LayerImageChange[]): void {
-    this.push({ kind: 'resize', changes });
+  pushResize(record: ResizeRecord): void {
+    this.push({ kind: 'resize', record });
   }
 
-  /** 이미 적용된 레이어 구성 변경을 기록한다. */
-  pushLayers(before: LayerState, after: LayerState): void {
-    this.push({ kind: 'layers', before, after });
+  /** 이미 적용된 레이어·프레임 구성 변경을 기록한다. */
+  pushStructure(before: DocState, after: DocState): void {
+    this.push({ kind: 'structure', before, after });
   }
 
-  undo(doc: PixelDocument): boolean {
+  undo(doc: PixelDocument): UndoResult | null {
     const entry = this.undoStack.pop();
-    if (!entry) return false;
-    apply(doc, entry, 'undo');
+    if (!entry) return null;
     this.redoStack.push(entry);
-    return true;
+    return apply(doc, entry, 'undo');
   }
 
-  redo(doc: PixelDocument): boolean {
+  redo(doc: PixelDocument): UndoResult | null {
     const entry = this.redoStack.pop();
-    if (!entry) return false;
-    apply(doc, entry, 'redo');
+    if (!entry) return null;
     this.undoStack.push(entry);
-    return true;
+    return apply(doc, entry, 'redo');
   }
 
   private push(entry: HistoryEntry): void {
@@ -92,17 +101,21 @@ export class History {
   }
 }
 
-function apply(doc: PixelDocument, entry: HistoryEntry, direction: 'undo' | 'redo'): void {
+function apply(doc: PixelDocument, entry: HistoryEntry, direction: 'undo' | 'redo'): UndoResult {
   const undo = direction === 'undo';
   switch (entry.kind) {
     case 'pixels':
       for (const change of entry.changes) applyEdit(change.image, change.edit, direction);
-      break;
-    case 'resize':
-      for (const change of entry.changes) change.layer.image = undo ? change.before : change.after;
-      break;
-    case 'layers':
+      return { images: entry.changes.map((c) => c.image) };
+    case 'resize': {
+      const { changes, before, after } = entry.record;
+      for (const change of changes) change.cel.image = undo ? change.before : change.after;
+      const size = undo ? before : after;
+      doc.setSize(size.width, size.height);
+      return { images: [] };
+    }
+    case 'structure':
       doc.restore(undo ? entry.before : entry.after);
-      break;
+      return { images: [] };
   }
 }

@@ -1,7 +1,7 @@
 import { colorToHex, hexToColor, type Color } from '../core/color';
 import { PixelDocument } from '../core/document';
 import { EditRecorder } from '../core/edit';
-import { History, type PixelChange } from '../core/history';
+import { History, type PixelChange, type UndoResult } from '../core/history';
 import { countOffPalette, nearestColor, paletteToColors, remapImage } from '../core/palette';
 import { ProfileError, defaultProfileData, presetLabel, type CanvasPreset, type Profile, type ProfileData } from '../core/profile';
 import {
@@ -16,7 +16,8 @@ import {
 import type { ProfileLibrary } from '../storage/profileLibrary';
 import type { Tool, ToolContext } from '../tools/tool';
 import { TOOLS } from '../tools/tools';
-import { CanvasView, GRID_MIN_ZOOM, ZOOM_STEPS, fitZoomIndex } from './canvasView';
+import { CanvasView, GRID_MIN_ZOOM, ZOOM_STEPS, fitZoomIndex, type OnionLayer } from './canvasView';
+import { FramePanel } from './framePanel';
 import { ICONS } from './icons';
 import { LayerPanel } from './layerPanel';
 import { PalettePanel } from './palettePanel';
@@ -36,6 +37,9 @@ const FIT_MARGIN = 48;
 const TOAST_MS = 2500;
 /** 가져올 프로필 JSON 파일의 최대 크기 */
 const MAX_PROFILE_FILE_BYTES = 1024 * 1024;
+/** 어니언 스킨: 앞 프레임은 붉은 기, 뒤 프레임은 푸른 기 */
+const ONION_PREVIOUS = { tint: 'rgba(255, 92, 92, 0.65)', opacity: 0.4 } as const;
+const ONION_NEXT = { tint: 'rgba(92, 140, 255, 0.65)', opacity: 0.3 } as const;
 
 /** 1-a 범위 밖이라 자리만 두는 도구 */
 const PLACEHOLDER_TOOLS = [
@@ -65,11 +69,12 @@ export interface AppOptions {
   persistent: boolean;
 }
 
+/** 글자를 입력하는 칸이면 단축키를 쓰지 않는다(체크박스·색 선택 같은 입력은 해당 없음). */
+const TEXT_INPUT_TYPES = new Set(['text', 'number', 'search', 'email', 'url', 'tel', 'password']);
 function isTypingTarget(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLElement &&
-    (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
-  );
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') return true;
+  return target instanceof HTMLInputElement && TEXT_INPUT_TYPES.has(target.type);
 }
 
 export class App {
@@ -77,6 +82,10 @@ export class App {
   private readonly history = new History();
   private readonly view: CanvasView;
   private readonly layerPanel: LayerPanel;
+  private readonly framePanel: FramePanel;
+  /** 재생 중이면 타이머와 재생을 시작한 프레임 */
+  private playback: { timer: number; startFrameId: number } | null = null;
+  private onionEnabled = false;
   private readonly palettePanel: PalettePanel;
   private readonly profileMenu: ProfileMenu;
   private readonly profileEditor: ProfileEditor;
@@ -142,8 +151,24 @@ export class App {
       toast: query(root, '[data-toast]'),
     };
 
-    this.view = new CanvasView(this.doc, {
+    const doc = this.doc;
+    const source = {
+      get width() {
+        return doc.width;
+      },
+      get height() {
+        return doc.height;
+      },
+      visibleImages: () => doc.visibleImages(),
+      onionLayers: () => this.onionLayers(),
+    };
+    this.view = new CanvasView(source, {
       down: (x, y) => {
+        if (this.playback) {
+          this.stopPlayback();
+          this.blockedStroke = true;
+          return;
+        }
         if (this.activeTool.paints && !this.doc.activeLayer.visible) {
           this.blockedStroke = true;
           this.showToast('숨긴 레이어에는 그릴 수 없습니다. 레이어를 보이게 한 뒤 그려 주세요.');
@@ -165,7 +190,7 @@ export class App {
         }
         this.activeTool.pointerUp(this.toolContext);
         this.stroking = false;
-        this.refresh();
+        this.refresh('active');
       },
       hover: (p) => {
         this.els.cursor.textContent = p ? `x ${p.x} · y ${p.y}` : '';
@@ -175,7 +200,7 @@ export class App {
 
     this.layerPanel = new LayerPanel(query(root, '[data-layer-panel]'), this.doc, {
       select: (id) => {
-        if (this.doc.setActive(id)) this.layerPanel.render();
+        if (this.doc.setActiveLayer(id)) this.layerPanel.render();
       },
       setVisible: (id, visible) => {
         if (this.doc.setVisible(id, visible)) this.refresh();
@@ -183,9 +208,30 @@ export class App {
       rename: (id, name) => {
         if (this.doc.renameLayer(id, name)) this.layerPanel.render();
       },
-      add: () => this.changeLayers(() => this.doc.addLayer() !== null),
-      remove: (id) => this.changeLayers(() => this.doc.removeLayer(id)),
-      move: (id, delta) => this.changeLayers(() => this.doc.moveLayer(id, delta)),
+      add: () => this.changeStructure(() => this.doc.addLayer() !== null),
+      remove: (id) => this.changeStructure(() => this.doc.removeLayer(id)),
+      move: (id, delta) => this.changeStructure(() => this.doc.moveLayer(id, delta)),
+    });
+
+    this.framePanel = new FramePanel(query(root, '[data-frame-panel]'), this.doc, {
+      select: (id) => this.selectFrame(id),
+      rename: (id, animation) => {
+        this.doc.renameAnimation(id, animation);
+        this.renderFramePanel('none');
+      },
+      add: () => this.changeStructure(() => this.doc.addFrame(false) !== null),
+      duplicate: () => this.changeStructure(() => this.doc.addFrame(true) !== null),
+      remove: (id) => this.changeStructure(() => this.doc.removeFrame(id)),
+      move: (id, delta) => this.changeStructure(() => this.doc.moveFrame(id, delta)),
+      togglePlay: () => (this.playback ? this.stopPlayback() : this.startPlayback()),
+      setFps: (fps) => {
+        this.doc.fps = fps;
+        if (this.playback) this.restartTimer();
+      },
+      setOnion: (enabled) => {
+        this.onionEnabled = enabled;
+        this.view.render();
+      },
     });
 
     this.palettePanel = new PalettePanel(query(root, '[data-palette-panel]'), {
@@ -215,6 +261,7 @@ export class App {
     this.updateSizeControls();
     this.updateHistoryButtons();
     this.layerPanel.render();
+    this.renderFramePanel('all');
 
     // 레이아웃이 잡힌 뒤 화면에 맞는 배율로 시작한다.
     this.shownSize = { width: this.doc.width, height: this.doc.height };
@@ -231,14 +278,14 @@ export class App {
     const self = this;
     return {
       get image() {
-        return self.doc.activeLayer.image;
+        return self.doc.activeImage;
       },
       get color() {
         return self.color;
       },
       sampleColor: (x, y) => self.doc.colorAt(x, y),
       setColor: (color) => self.setColor(color),
-      beginEdit: () => new EditRecorder(self.doc.activeLayer.image),
+      beginEdit: () => new EditRecorder(self.doc.activeImage),
       commitEdit: (recorder) => {
         const edit = recorder.finish();
         if (edit) self.history.pushPixels(recorder.image, edit);
@@ -312,10 +359,7 @@ export class App {
           <div class="toast" role="status" aria-live="polite" data-toast hidden></div>
 
           <div class="bottom">
-            <section class="panel" aria-label="프레임">
-              <h2 class="panel-title">프레임</h2>
-              <p class="muted">준비 중</p>
-            </section>
+            <section class="panel frame-panel" aria-label="프레임" data-frame-panel></section>
             <section class="panel layer-panel" aria-label="레이어" data-layer-panel></section>
           </div>
         </main>
@@ -457,6 +501,16 @@ export class App {
       }
       if (mod || e.altKey) return;
 
+      if (key === 'escape' && this.playback) {
+        this.stopPlayback();
+        return;
+      }
+      if (key === ',' || key === '.') {
+        e.preventDefault();
+        this.stepFrame(key === ',' ? -1 : 1);
+        return;
+      }
+
       const tool = TOOLS.find((t) => t.shortcut.toLowerCase() === key);
       if (tool) {
         this.selectTool(tool);
@@ -516,7 +570,8 @@ export class App {
   /** 팔레트 밖 색이 칠해져 있으면 가장 가까운 팔레트 색으로 바꿀지 묻는다(모든 레이어, 실행 취소 한 번). */
   private offerRemap(): void {
     if (!this.locked || this.stroking) return;
-    const images = this.doc.layers.map((l) => l.image);
+    this.stopPlayback();
+    const images = this.doc.allImages();
     const off = countOffPalette(images, this.paletteColors);
     if (off === 0) return;
     const ok = window.confirm(
@@ -655,6 +710,7 @@ export class App {
   /** 캔버스 크기를 바꾼다. 칠한 픽셀이 잘리면 먼저 묻는다. */
   private resizeCanvas(width: number, height: number): void {
     if (this.stroking) return;
+    this.stopPlayback();
     const doc = this.doc;
     if (width === doc.width && height === doc.height) {
       this.updateSizeControls();
@@ -670,17 +726,96 @@ export class App {
     this.refresh();
   }
 
-  /** 레이어 추가·삭제·순서 바꾸기를 하고, 실제로 바뀌었으면 실행 취소 기록에 남긴다. */
-  private changeLayers(change: () => boolean): void {
+  /** 레이어·프레임 추가·복제·삭제·순서 바꾸기를 하고, 실제로 바뀌었으면 실행 취소 기록에 남긴다. */
+  private changeStructure(change: () => boolean): void {
     if (this.stroking) return;
+    this.stopPlayback();
     const before = this.doc.snapshot();
     if (!change()) return;
-    this.history.pushLayers(before, this.doc.snapshot());
+    this.history.pushStructure(before, this.doc.snapshot());
     this.refresh();
   }
 
-  /** 그림·레이어가 바뀐 뒤 화면 전체를 맞춘다. 크기가 달라졌으면 배율과 크기 표시도 갱신한다. */
-  private refresh(): void {
+  // ── 프레임 ──
+
+  private selectFrame(id: number): void {
+    if (this.stroking) return;
+    this.stopPlayback(false);
+    this.doc.setActiveFrame(id);
+    this.view.render();
+    this.layerPanel.render();
+    this.renderFramePanel('none');
+  }
+
+  /** `,` / `.`: 이전·다음 프레임 (끝에서 멈춘다) */
+  private stepFrame(delta: -1 | 1): void {
+    const frames = this.doc.frames;
+    const next = frames[frames.indexOf(this.doc.activeFrame) + delta];
+    if (next) this.selectFrame(next.id);
+  }
+
+  private renderFramePanel(thumbs: 'all' | 'active' | 'none'): void {
+    this.framePanel.render({ playing: this.playback !== null, onion: this.onionEnabled, thumbs });
+  }
+
+  /** 어니언 스킨으로 깔 앞·뒤 프레임. 꺼져 있거나 재생 중이면 없음. */
+  private onionLayers(): OnionLayer[] {
+    if (!this.onionEnabled || this.playback) return [];
+    const { previous, next } = this.doc.onionNeighbors();
+    const layers: OnionLayer[] = [];
+    if (previous) layers.push({ images: this.doc.visibleImages(previous.id), ...ONION_PREVIOUS });
+    if (next) layers.push({ images: this.doc.visibleImages(next.id), ...ONION_NEXT });
+    return layers;
+  }
+
+  /** 현재 프레임이 속한 애니메이션을 반복 재생한다. */
+  private startPlayback(): void {
+    if (this.stroking || this.playback) return;
+    if (this.doc.animationFrames().length < 2) {
+      this.showToast(`"${this.doc.activeFrame.animation}" 애니메이션에 프레임이 하나뿐입니다. 프레임을 추가하거나 복제한 뒤 재생해 주세요.`);
+      return;
+    }
+    this.playback = { timer: 0, startFrameId: this.doc.activeFrame.id };
+    this.restartTimer();
+    this.view.render();
+    this.renderFramePanel('none');
+  }
+
+  private restartTimer(): void {
+    if (!this.playback) return;
+    window.clearInterval(this.playback.timer);
+    this.playback.timer = window.setInterval(() => this.tick(), 1000 / this.doc.fps);
+  }
+
+  private tick(): void {
+    if (!this.playback) return;
+    const frames = this.doc.animationFrames(this.playback.startFrameId);
+    if (frames.length === 0) {
+      this.stopPlayback(false);
+      return;
+    }
+    const index = frames.indexOf(this.doc.activeFrame);
+    this.doc.setActiveFrame(frames[(index + 1) % frames.length]!.id);
+    this.view.render();
+    this.renderFramePanel('none');
+  }
+
+  /** 재생을 멈춘다. `returnToStart`면 재생을 시작한 프레임으로 돌아간다. */
+  private stopPlayback(returnToStart = true): void {
+    if (!this.playback) return;
+    window.clearInterval(this.playback.timer);
+    if (returnToStart) this.doc.setActiveFrame(this.playback.startFrameId);
+    this.playback = null;
+    this.view.render();
+    this.layerPanel.render();
+    this.renderFramePanel('none');
+  }
+
+  /**
+   * 그림·레이어·프레임이 바뀐 뒤 화면 전체를 맞춘다. 크기가 달라졌으면 배율과 크기 표시도 갱신한다.
+   * `thumbs`: 프레임 썸네일을 어디까지 다시 그릴지 (획 하나 뒤에는 현재 프레임만).
+   */
+  private refresh(thumbs: 'all' | 'active' = 'all'): void {
     const { width, height } = this.doc;
     const sizeChanged = width !== this.shownSize.width || height !== this.shownSize.height;
     this.shownSize = { width, height };
@@ -691,6 +826,7 @@ export class App {
       this.view.render();
     }
     this.layerPanel.render();
+    this.renderFramePanel(thumbs);
     this.updateHistoryButtons();
   }
 
@@ -716,12 +852,26 @@ export class App {
 
   private undo(): void {
     if (this.stroking) return;
-    if (this.history.undo(this.doc)) this.refresh();
+    this.stopPlayback();
+    this.showUndone(this.history.undo(this.doc));
   }
 
   private redo(): void {
     if (this.stroking) return;
-    if (this.history.redo(this.doc)) this.refresh();
+    this.stopPlayback();
+    this.showUndone(this.history.redo(this.doc));
+  }
+
+  /** 되돌린 픽셀이 다른 프레임·레이어 것이면 그리로 옮겨 가서 보여 준다. */
+  private showUndone(result: UndoResult | null): void {
+    if (!result) return;
+    const first = result.images[0];
+    const place = first ? this.doc.locate(first) : null;
+    if (place) {
+      this.doc.setActiveFrame(place.frameId);
+      this.doc.setActiveLayer(place.layerId);
+    }
+    this.refresh();
   }
 
   private updateHistoryButtons(): void {

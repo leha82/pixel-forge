@@ -31,7 +31,7 @@ function imageFrom(rows: string[]): PixelImage {
 function docFrom(rows: string[]): { doc: PixelDocument; image: PixelImage } {
   const doc = new PixelDocument(rows[0]!.length, rows.length);
   const image = imageFrom(rows);
-  doc.activeLayer.image = image;
+  doc.cel(doc.activeLayer.id, doc.activeFrame.id).image = image;
   return { doc, image };
 }
 
@@ -139,9 +139,9 @@ describe('EditRecorder + History', () => {
     history.pushPixels(image, recorder.finish()!);
     expect(rowsOf(image)).toEqual(['RBRR']);
 
-    expect(history.undo(doc)).toBe(true);
+    expect(history.undo(doc)).not.toBeNull();
     expect(rowsOf(image)).toEqual(['....']);
-    expect(history.redo(doc)).toBe(true);
+    expect(history.redo(doc)).not.toBeNull();
     expect(rowsOf(image)).toEqual(['RBRR']);
   });
 
@@ -178,7 +178,7 @@ describe('EditRecorder + History', () => {
 
   it('기록 상한을 넘으면 오래된 것부터 버린다', () => {
     const doc = new PixelDocument(8, 1);
-    const image = doc.activeLayer.image;
+    const image = doc.activeImage;
     const history = new History(3);
     for (let x = 0; x < 5; x++) {
       const r = new EditRecorder(image);
@@ -189,7 +189,7 @@ describe('EditRecorder + History', () => {
     while (history.undo(doc)) undone++;
     expect(undone).toBe(3);
     expect(image.get(1, 0)).toBe(RED); // 버려진 기록은 되돌릴 수 없다
-    expect(history.undo(doc)).toBe(false);
+    expect(history.undo(doc)).toBeNull();
   });
 });
 
@@ -246,42 +246,45 @@ describe('resize', () => {
   it('크기 변경도 한 번에 되돌리고, 앞뒤 획 기록이 이어진다', () => {
     const history = new History();
     const { doc } = docFrom(['..']);
-    const layer = doc.activeLayer;
+    const current = () => doc.activeImage;
     const paint = (x: number, color: number) => {
-      const r = new EditRecorder(layer.image);
+      const r = new EditRecorder(current());
       r.paint(x, 0, color);
-      history.pushPixels(layer.image, r.finish()!);
+      history.pushPixels(current(), r.finish()!);
     };
 
     paint(0, RED);
     history.pushResize(resizeDocument(doc, planResize(2, 1, 4, 1, 'extend')));
     expect(doc.width).toBe(4);
     paint(3, BLUE);
-    expect(rowsOf(layer.image)).toEqual(['.R.B']);
+    expect(rowsOf(current())).toEqual(['.R.B']);
 
     history.undo(doc); // 파랑 획
-    expect(rowsOf(layer.image)).toEqual(['.R..']);
+    expect(rowsOf(current())).toEqual(['.R..']);
     history.undo(doc); // 크기 변경
     expect(doc.width).toBe(2);
-    expect(rowsOf(layer.image)).toEqual(['R.']);
+    expect(rowsOf(current())).toEqual(['R.']);
     history.undo(doc); // 빨강 획
-    expect(rowsOf(layer.image)).toEqual(['..']);
+    expect(rowsOf(current())).toEqual(['..']);
 
     history.redo(doc);
     history.redo(doc);
     expect(doc.width).toBe(4);
     history.redo(doc);
-    expect(rowsOf(layer.image)).toEqual(['.R.B']);
+    expect(rowsOf(current())).toEqual(['.R.B']);
     expect(history.canRedo).toBe(false);
   });
 
   it('모든 레이어를 같은 방식으로 바꾸고, 잘리는 픽셀을 모든 레이어에서 센다', () => {
     const { doc } = docFrom(['R...']);
-    doc.addLayer()!.image = imageFrom(['...B']);
+    doc.addLayer();
+    doc.cel(doc.activeLayer.id, doc.activeFrame.id).image = imageFrom(['...B']);
+    doc.addFrame(true); // 같은 그림의 두 번째 프레임
     const plan = planResize(4, 1, 2, 1, 'extend'); // 가운데 2칸만 남음
-    expect(countLostPixelsInDocument(doc, plan)).toBe(2);
+    expect(countLostPixelsInDocument(doc, plan)).toBe(4);
     resizeDocument(doc, plan);
-    expect(doc.layers.map((l) => rowsOf(l.image)[0])).toEqual(['..', '..']);
+    expect(doc.allImages().map((image) => rowsOf(image)[0])).toEqual(['..', '..', '..', '..']);
+    expect(doc.allImages().every((image) => image.width === 2)).toBe(true);
   });
 });
 
@@ -290,7 +293,7 @@ describe('PixelDocument (레이어)', () => {
     const doc = new PixelDocument(4, 4);
     const first = doc.activeLayer;
     const second = doc.addLayer()!;
-    doc.setActive(first.id);
+    doc.setActiveLayer(first.id);
     const third = doc.addLayer()!;
     expect(doc.layers.map((l) => l.id)).toEqual([first.id, third.id, second.id]);
     expect(doc.activeLayer).toBe(third);
@@ -319,7 +322,7 @@ describe('PixelDocument (레이어)', () => {
     const a = doc.activeLayer;
     const b = doc.addLayer()!;
     const c = doc.addLayer()!;
-    doc.setActive(b.id);
+    doc.setActiveLayer(b.id);
     doc.removeLayer(b.id);
     expect(doc.activeLayer).toBe(a);
     doc.removeLayer(a.id); // 맨 아래를 지우면 그 위
@@ -348,7 +351,7 @@ describe('PixelDocument (레이어)', () => {
   it('보이는 레이어만 겹쳐서 색을 낸다', () => {
     const { doc } = docFrom(['R.']);
     const top = doc.addLayer()!;
-    top.image = imageFrom(['B.']);
+    doc.cel(top.id, doc.activeFrame.id).image = imageFrom(['B.']);
     expect(doc.colorAt(0, 0)).toBe(BLUE);
     doc.setVisible(top.id, false);
     expect(doc.colorAt(0, 0)).toBe(RED);
@@ -368,7 +371,7 @@ describe('PixelDocument (레이어)', () => {
     const change = (fn: () => unknown) => {
       const before = doc.snapshot();
       fn();
-      history.pushLayers(before, doc.snapshot());
+      history.pushStructure(before, doc.snapshot());
     };
     const a = doc.activeLayer;
     let b = a;
@@ -388,5 +391,113 @@ describe('PixelDocument (레이어)', () => {
     history.redo(doc);
     history.redo(doc);
     expect(doc.layers).toEqual([b]);
+  });
+});
+
+describe('PixelDocument (프레임)', () => {
+  it('새 프레임은 현재 프레임 뒤에, 애니메이션 이름을 이어받고, 이름에 순번이 붙는다', () => {
+    const doc = new PixelDocument(4, 4);
+    const first = doc.activeFrame;
+    expect(doc.frameLabel(first)).toBe('대기 1');
+    const second = doc.addFrame()!;
+    expect(doc.frames).toEqual([first, second]);
+    expect(doc.activeFrame).toBe(second);
+    expect(doc.frameLabel(second)).toBe('대기 2');
+
+    doc.renameAnimation(second.id, '  걷기 ');
+    const third = doc.addFrame()!;
+    expect(doc.frames.map((f) => doc.frameLabel(f))).toEqual(['대기 1', '걷기 1', '걷기 2']);
+    expect(doc.animationFrames(third.id)).toEqual([second, third]);
+  });
+
+  it('복제는 모든 레이어의 그림을 복사하고, 복사본은 원본과 따로 칠해진다', () => {
+    const { doc, image } = docFrom(['R.']);
+    doc.addLayer();
+    doc.activeImage.setAt(1, BLUE);
+    const original = doc.activeFrame;
+    const copy = doc.addFrame(true)!;
+    expect(doc.layers.map((l) => rowsOf(doc.image(l.id, copy.id))[0])).toEqual(['R.', '.B']);
+    doc.image(doc.layers[0]!.id, copy.id).setAt(0, BLUE);
+    expect(rowsOf(image)[0]).toBe('R.'); // 원본은 그대로
+    expect(doc.colorAt(0, 0, copy.id)).toBe(BLUE);
+    expect(doc.colorAt(0, 0, original.id)).toBe(RED);
+  });
+
+  it('레이어를 추가하면 모든 프레임에 빈 그림이 생긴다', () => {
+    const doc = new PixelDocument(2, 2);
+    const f1 = doc.activeFrame;
+    const f2 = doc.addFrame()!;
+    const layer = doc.addLayer()!;
+    expect(doc.image(layer.id, f1.id)).not.toBe(doc.image(layer.id, f2.id));
+    expect(doc.allImages()).toHaveLength(4);
+  });
+
+  it('프레임은 64개까지, 마지막 하나는 지울 수 없고, 지우면 바로 앞 프레임으로 간다', () => {
+    const doc = new PixelDocument(2, 2);
+    const first = doc.activeFrame;
+    for (let i = 1; i < 64; i++) expect(doc.addFrame()).not.toBeNull();
+    expect(doc.addFrame()).toBeNull();
+    const third = doc.frames[2]!;
+    doc.setActiveFrame(third.id);
+    doc.removeFrame(third.id);
+    expect(doc.activeFrame).toBe(doc.frames[1]);
+    const single = new PixelDocument(2, 2);
+    expect(single.removeFrame(single.activeFrame.id)).toBe(false);
+    expect(first).toBe(doc.frames[0]);
+  });
+
+  it('프레임 순서를 바꾸고, 추가·삭제·이동을 되돌린다 (그림도 함께 돌아온다)', () => {
+    const { doc } = docFrom(['R.']);
+    const history = new History();
+    const change = (fn: () => unknown) => {
+      const before = doc.snapshot();
+      fn();
+      history.pushStructure(before, doc.snapshot());
+    };
+    const a = doc.activeFrame;
+    let b = a;
+    change(() => (b = doc.addFrame(true)!));
+    change(() => doc.moveFrame(b.id, -1));
+    expect(doc.frames).toEqual([b, a]);
+    change(() => doc.removeFrame(a.id));
+    expect(doc.frames).toEqual([b]);
+
+    history.undo(doc);
+    expect(doc.frames).toEqual([b, a]);
+    expect(rowsOf(doc.image(doc.activeLayer.id, a.id))[0]).toBe('R.');
+    history.undo(doc);
+    history.undo(doc);
+    expect(doc.frames).toEqual([a]);
+    expect(doc.activeFrame).toBe(a);
+  });
+
+  it('어니언 스킨은 같은 애니메이션의 앞·뒤 프레임만 고른다', () => {
+    const doc = new PixelDocument(2, 2);
+    const idle1 = doc.activeFrame;
+    const idle2 = doc.addFrame()!;
+    const walk1 = doc.addFrame()!;
+    doc.renameAnimation(walk1.id, '걷기');
+    const walk2 = doc.addFrame()!;
+    expect(doc.onionNeighbors(idle2.id)).toEqual({ previous: idle1, next: null });
+    expect(doc.onionNeighbors(walk1.id)).toEqual({ previous: null, next: walk2 });
+  });
+
+  it('보이는 레이어를 겹친 한 장을 만들고, 그림이 어느 프레임 것인지 찾는다', () => {
+    const { doc } = docFrom(['RR']);
+    doc.addLayer();
+    doc.activeImage.setAt(1, BLUE);
+    expect(rowsOf(doc.composite())).toEqual(['RB']);
+    const second = doc.addFrame()!;
+    expect(doc.locate(doc.image(doc.layers[0]!.id, second.id))).toEqual({ layerId: doc.layers[0]!.id, frameId: second.id });
+    expect(doc.locate(new PixelImage(2, 1))).toBeNull();
+  });
+
+  it('픽셀 편집을 되돌리면 어느 그림이 바뀌었는지 알려 준다', () => {
+    const { doc, image } = docFrom(['..']);
+    const history = new History();
+    const r = new EditRecorder(image);
+    r.paint(0, 0, RED);
+    history.pushPixels(image, r.finish()!);
+    expect(history.undo(doc)!.images).toEqual([image]);
   });
 });

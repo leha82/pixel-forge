@@ -19,6 +19,8 @@ export class LayerPanel {
   private readonly list: HTMLUListElement;
   private readonly count: HTMLElement;
   private readonly buttons: Record<'add' | 'up' | 'down' | 'remove', HTMLButtonElement>;
+  /** 레이어별 행 요소 (다시 그릴 때 재사용) */
+  private readonly rows = new Map<number, { li: HTMLLIElement; eye: HTMLButtonElement; thumb: HTMLCanvasElement; name: HTMLButtonElement }>();
   /** 이름을 고치는 중인 레이어. 그동안 목록을 다시 그리지 않는다. */
   private editingId: number | null = null;
 
@@ -64,68 +66,76 @@ export class LayerPanel {
     this.buttons.up.disabled = index >= layers.length - 1;
     this.buttons.down.disabled = index <= 0;
 
-    const focusedId = this.list.contains(document.activeElement)
-      ? Number((document.activeElement as HTMLElement).closest<HTMLElement>('[data-layer-id]')?.dataset.layerId)
-      : null;
-
-    this.list.replaceChildren(...[...layers].reverse().map((layer) => this.row(layer, layer === active)));
-
-    // 다시 그린 뒤에도 키보드 초점을 같은 레이어에 둔다.
-    if (focusedId !== null) {
-      this.list.querySelector<HTMLElement>(`[data-layer-id="${focusedId}"] .layer-name`)?.focus();
+    const rows = [...layers].reverse().map((layer) => this.row(layer, layer === active));
+    // 행 요소는 다시 만들지 않고 고쳐 쓴다(두 번 클릭 사이에 요소가 바뀌면 이름 바꾸기가 안 되므로).
+    for (const id of [...this.rows.keys()]) if (!layers.some((l) => l.id === id)) this.rows.delete(id);
+    const current = [...this.list.children];
+    if (current.length !== rows.length || rows.some((row, i) => row !== current[i])) {
+      const focused = document.activeElement instanceof HTMLElement && this.list.contains(document.activeElement) ? document.activeElement : null;
+      this.list.replaceChildren(...rows);
+      focused?.focus();
     }
   }
 
   private row(layer: Layer, active: boolean): HTMLLIElement {
-    const li = document.createElement('li');
-    li.className = 'layer-row';
-    li.dataset.layerId = String(layer.id);
-    if (active) li.classList.add('is-active');
-    if (!layer.visible) li.classList.add('is-hidden');
+    let row = this.rows.get(layer.id);
+    if (!row) {
+      const li = document.createElement('li');
+      li.className = 'layer-row';
+      li.dataset.layerId = String(layer.id);
 
-    const eye = document.createElement('button');
-    eye.type = 'button';
-    eye.className = 'icon-btn layer-eye';
+      const eye = document.createElement('button');
+      eye.type = 'button';
+      eye.className = 'icon-btn layer-eye';
+      eye.addEventListener('click', () => this.actions.setVisible(layer.id, !layer.visible));
+
+      const thumb = document.createElement('canvas');
+      thumb.className = 'layer-thumb';
+      thumb.setAttribute('aria-hidden', 'true');
+
+      const name = document.createElement('button');
+      name.type = 'button';
+      name.className = 'layer-name';
+      name.title = '두 번 클릭하거나 F2를 눌러 이름 바꾸기';
+      name.addEventListener('click', () => this.actions.select(layer.id));
+      name.addEventListener('dblclick', () => this.startRename(li, layer));
+      name.addEventListener('keydown', (e) => {
+        if (e.key === 'F2') {
+          e.preventDefault();
+          this.startRename(li, layer);
+        }
+      });
+
+      li.append(eye, thumb, name);
+      row = { li, eye, thumb, name };
+      this.rows.set(layer.id, row);
+    }
+
+    const { li, eye, thumb, name } = row;
+    li.classList.toggle('is-active', active);
+    li.classList.toggle('is-hidden', !layer.visible);
     eye.setAttribute('aria-pressed', String(layer.visible));
     eye.setAttribute('aria-label', `${layer.name} 보이기`);
     eye.title = layer.visible ? '숨기기' : '보이기';
     eye.innerHTML = layer.visible ? ICONS.eye : ICONS.eyeOff;
-    eye.addEventListener('click', () => this.actions.setVisible(layer.id, !layer.visible));
-
-    const thumb = document.createElement('canvas');
-    thumb.className = 'layer-thumb';
-    thumb.setAttribute('aria-hidden', 'true');
-    this.drawThumb(thumb, layer);
-
-    const name = document.createElement('button');
-    name.type = 'button';
-    name.className = 'layer-name';
     name.textContent = layer.name;
-    name.title = '두 번 클릭하거나 F2를 눌러 이름 바꾸기';
     if (active) name.setAttribute('aria-current', 'true');
-    name.addEventListener('click', () => this.actions.select(layer.id));
-    name.addEventListener('dblclick', () => this.startRename(li, layer));
-    name.addEventListener('keydown', (e) => {
-      if (e.key === 'F2') {
-        e.preventDefault();
-        this.startRename(li, layer);
-      }
-    });
-
-    li.append(eye, thumb, name);
+    else name.removeAttribute('aria-current');
+    this.drawThumb(thumb, layer);
     return li;
   }
 
-  /** 레이어 그림을 가로세로 비율을 지켜 칸에 맞게 보여 준다(키울 때는 정수 배율). */
+  /** 현재 프레임의 레이어 그림을 가로세로 비율을 지켜 칸에 맞게 보여 준다(키울 때는 정수 배율). */
   private drawThumb(canvas: HTMLCanvasElement, layer: Layer): void {
-    const { width, height } = layer.image;
+    const image = this.doc.image(layer.id, this.doc.activeFrame.id);
+    const { width, height } = image;
     canvas.width = width;
     canvas.height = height;
     const fit = THUMB_SIZE / Math.max(width, height);
     const scale = fit >= 1 ? Math.floor(fit) : fit;
     canvas.style.width = `${width * scale}px`;
     canvas.style.height = `${height * scale}px`;
-    canvas.getContext('2d')?.putImageData(new ImageData(layer.image.data, width, height), 0, 0);
+    canvas.getContext('2d')?.putImageData(new ImageData(image.data, width, height), 0, 0);
   }
 
   private startRename(li: HTMLLIElement, layer: Layer): void {
@@ -148,9 +158,10 @@ export class LayerPanel {
       if (done) return;
       done = true;
       this.editingId = null;
+      if (input.isConnected) input.replaceWith(nameButton);
       if (commit) this.actions.rename(layer.id, input.value);
       this.render();
-      this.list.querySelector<HTMLElement>(`[data-layer-id="${layer.id}"] .layer-name`)?.focus();
+      nameButton.focus();
     };
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') finish(true);

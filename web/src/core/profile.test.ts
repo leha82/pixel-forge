@@ -128,13 +128,14 @@ describe('팔레트로 색 맞추기', () => {
 
   it('모든 레이어의 색을 바꾸고, 한 번에 되돌린다', () => {
     const doc = new PixelDocument(2, 1);
-    const bottom = doc.activeLayer.image;
+    const bottom = doc.activeImage;
     bottom.setAt(0, hexToColor('#101010'));
     bottom.setAt(1, RED);
-    const top = doc.addLayer()!.image;
+    doc.addLayer();
+    const top = doc.activeImage;
     top.setAt(1, hexToColor('#fafafa'));
 
-    const images = doc.layers.map((l) => l.image);
+    const images = doc.allImages();
     expect(countOffPalette(images, palette)).toBe(2);
 
     const history = new History();
