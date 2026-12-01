@@ -1,0 +1,378 @@
+/* 디자인 토큰: docs/UI.md "디자인 토큰 (시안 기준)" */
+:root {
+  --bg-deepest: #0e1014;
+  --bg-page: #121418;
+  --bg-panel: #1a1d23;
+  --bg-card: #20242c;
+  --border: #2e333d;
+  --border-input: #3a404b;
+  --text: #e7e9ee;
+  --text-muted: #a0a8b6;
+  --accent: #f0b34a;
+  --accent-text: #1a1206;
+  --ai: #59c3db;
+  --ok: #6ccb8b;
+  --font-sans: 'IBM Plex Sans KR', 'Pretendard', 'Malgun Gothic', 'Apple SD Gothic Neo', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', Consolas, ui-monospace, monospace;
+  --radius-btn: 7px;
+  --radius-card: 10px;
+
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg-page);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+#app {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  height: 100%;
+  min-height: 0;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.muted {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ── 상단 바 ── */
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 8px 16px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.topbar-left,
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.logo {
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.path {
+  color: var(--text-muted);
+}
+
+.resolution {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.dot-ok {
+  background: var(--ok);
+}
+
+.dot-idle {
+  background: var(--text-muted);
+  opacity: 0.5;
+}
+
+.btn {
+  min-height: 32px;
+  padding: 0 14px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-btn);
+  cursor: pointer;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+}
+
+/* ── 작업 영역 ── */
+.workspace {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 320px;
+  min-height: 0;
+}
+
+@media (max-width: 960px) {
+  .workspace {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: minmax(480px, 1fr) auto;
+  }
+  .side {
+    grid-column: 1 / -1;
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+}
+
+/* ── 왼쪽 도구 바 ── */
+.toolbar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 8px;
+  background: var(--bg-panel);
+  border-right: 1px solid var(--border);
+}
+
+.tool-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tool-divider {
+  width: 28px;
+  margin: 4px 0;
+  border: none;
+  border-top: 1px solid var(--border);
+}
+
+.tool-btn,
+.icon-btn {
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-btn);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.tool-btn {
+  width: 40px;
+  height: 40px;
+}
+
+.icon-btn {
+  width: 32px;
+  height: 32px;
+}
+
+.tool-btn:hover:not(:disabled),
+.icon-btn:hover:not(:disabled) {
+  background: var(--bg-card);
+  color: var(--text);
+}
+
+.tool-btn[aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.tool-btn.tool-ai {
+  color: var(--ai);
+}
+
+.tool-btn:disabled,
+.icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.color-well {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  margin-top: auto;
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-btn);
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.color-well input {
+  position: absolute;
+  inset: -8px;
+  width: calc(100% + 16px);
+  height: calc(100% + 16px);
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+.color-hex {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+/* ── 가운데: 크기 바 · 배율 바 · 캔버스 · 프레임/레이어 ── */
+.center {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.bar-label {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.bar-sep {
+  width: 1px;
+  height: 20px;
+  background: var(--border);
+}
+
+.bar-spacer {
+  flex: 1;
+}
+
+.zoom-label {
+  min-width: 40px;
+  text-align: center;
+}
+
+.viewport {
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  background: var(--bg-deepest);
+  min-height: 0;
+}
+
+.canvas-frame {
+  padding: 24px;
+}
+
+.pixel-canvas {
+  display: block;
+  image-rendering: pixelated;
+  box-shadow: 0 0 0 1px var(--border);
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.bottom {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-top: 1px solid var(--border);
+}
+
+.panel {
+  padding: 10px 14px;
+  background: var(--bg-panel);
+  min-height: 96px;
+}
+
+.panel + .panel {
+  border-left: 1px solid var(--border);
+}
+
+.panel-title {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.panel p {
+  margin: 0;
+}
+
+/* ── 오른쪽 패널 ── */
+.side {
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
+  min-height: 0;
+}
+
+.tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+}
+
+.tab {
+  flex: 1;
+  min-height: 40px;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--text-muted);
+}
+
+.tab:disabled {
+  opacity: 0.6;
+}
+
+.side-empty {
+  padding: 16px;
+  margin: 0;
+}

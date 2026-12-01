@@ -1,0 +1,159 @@
+import type { PixelImage } from '../core/pixelImage';
+
+/** 화면 픽셀 크기 단계 (UI.md 배율 바) */
+export const ZOOM_STEPS = [1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 32] as const;
+/** 화면 픽셀이 이 크기 이상일 때만 격자를 그린다. */
+export const GRID_MIN_ZOOM = 4;
+
+const CHECKER_SIZE = 16;
+const CHECKER_LIGHT = '#2e333c';
+const CHECKER_DARK = '#262a32';
+const GRID_COLOR = 'rgba(231, 233, 238, 0.12)';
+
+export interface CanvasPointerHandlers {
+  down(x: number, y: number): void;
+  move(x: number, y: number): void;
+  up(): void;
+  /** 마우스가 가리키는 캔버스 픽셀. 캔버스 밖이면 null */
+  hover(point: { x: number; y: number } | null): void;
+}
+
+/** 그림을 정수 배율로 확대해 보여 주고, 마우스 입력을 캔버스 픽셀 좌표로 바꿔 넘긴다. */
+export class CanvasView {
+  readonly element: HTMLCanvasElement;
+  private readonly image: PixelImage;
+  private readonly source: HTMLCanvasElement;
+  private readonly imageData: ImageData;
+  private zoom: number = ZOOM_STEPS[0];
+  private pressedPointer: number | null = null;
+
+  constructor(image: PixelImage, handlers: CanvasPointerHandlers) {
+    this.image = image;
+    this.element = document.createElement('canvas');
+    this.element.className = 'pixel-canvas';
+    this.element.setAttribute('role', 'img');
+    this.element.setAttribute('aria-label', `도트 캔버스 ${image.width} × ${image.height}`);
+
+    // 원본 크기 그대로의 그림. 화면에는 이것을 보간 없이 확대해서 그린다.
+    this.source = document.createElement('canvas');
+    this.source.width = image.width;
+    this.source.height = image.height;
+    this.imageData = new ImageData(image.data, image.width, image.height);
+
+    this.bindPointer(handlers);
+  }
+
+  get zoomLevel(): number {
+    return this.zoom;
+  }
+
+  get gridVisible(): boolean {
+    return this.zoom >= GRID_MIN_ZOOM;
+  }
+
+  setZoom(zoom: number): void {
+    this.zoom = zoom;
+    this.render();
+  }
+
+  render(): void {
+    const { width, height } = this.image;
+    const z = this.zoom;
+    const cssWidth = width * z;
+    const cssHeight = height * z;
+
+    // 고해상도 화면에서도 선이 흐려지지 않게 기기 픽셀 단위로 그린다.
+    const dpr = window.devicePixelRatio || 1;
+    const backingWidth = Math.round(cssWidth * dpr);
+    const backingHeight = Math.round(cssHeight * dpr);
+    if (this.element.width !== backingWidth || this.element.height !== backingHeight) {
+      this.element.width = backingWidth;
+      this.element.height = backingHeight;
+      this.element.style.width = `${cssWidth}px`;
+      this.element.style.height = `${cssHeight}px`;
+    }
+
+    const ctx = this.element.getContext('2d');
+    const sourceCtx = this.source.getContext('2d');
+    if (!ctx || !sourceCtx) return;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+
+    // 1) 투명 부분 체커보드
+    ctx.fillStyle = CHECKER_DARK;
+    ctx.fillRect(0, 0, cssWidth, cssHeight);
+    ctx.fillStyle = CHECKER_LIGHT;
+    for (let cy = 0; cy < cssHeight; cy += CHECKER_SIZE) {
+      for (let cx = (cy / CHECKER_SIZE) % 2 === 0 ? CHECKER_SIZE : 0; cx < cssWidth; cx += CHECKER_SIZE * 2) {
+        ctx.fillRect(cx, cy, CHECKER_SIZE, CHECKER_SIZE);
+      }
+    }
+
+    // 2) 그림 (보간 없이 정수 배율 확대)
+    sourceCtx.putImageData(this.imageData, 0, 0);
+    ctx.drawImage(this.source, 0, 0, cssWidth, cssHeight);
+
+    // 3) 격자
+    if (this.gridVisible) {
+      ctx.strokeStyle = GRID_COLOR;
+      ctx.lineWidth = 1 / dpr;
+      ctx.beginPath();
+      for (let x = 1; x < width; x++) {
+        ctx.moveTo(x * z, 0);
+        ctx.lineTo(x * z, cssHeight);
+      }
+      for (let y = 1; y < height; y++) {
+        ctx.moveTo(0, y * z);
+        ctx.lineTo(cssWidth, y * z);
+      }
+      ctx.stroke();
+    }
+  }
+
+  private toPixel(event: PointerEvent): { x: number; y: number } {
+    const rect = this.element.getBoundingClientRect();
+    return {
+      x: Math.floor(((event.clientX - rect.left) / rect.width) * this.image.width),
+      y: Math.floor(((event.clientY - rect.top) / rect.height) * this.image.height),
+    };
+  }
+
+  private bindPointer(handlers: CanvasPointerHandlers): void {
+    const el = this.element;
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || this.pressedPointer !== null) return;
+      e.preventDefault();
+      el.setPointerCapture(e.pointerId);
+      this.pressedPointer = e.pointerId;
+      const p = this.toPixel(e);
+      handlers.down(p.x, p.y);
+    });
+
+    el.addEventListener('pointermove', (e) => {
+      const p = this.toPixel(e);
+      handlers.hover(this.image.inBounds(p.x, p.y) ? p : null);
+      if (e.pointerId === this.pressedPointer) handlers.move(p.x, p.y);
+    });
+
+    const release = (e: PointerEvent) => {
+      if (e.pointerId !== this.pressedPointer) return;
+      this.pressedPointer = null;
+      handlers.up();
+    };
+    el.addEventListener('pointerup', release);
+    el.addEventListener('pointercancel', release);
+    el.addEventListener('pointerleave', () => handlers.hover(null));
+  }
+}
+
+/** 화면(뷰포트)에 그림 전체가 들어가는 가장 큰 배율 단계. 아무것도 안 들어가면 가장 작은 단계. */
+export function fitZoomIndex(imageWidth: number, imageHeight: number, viewWidth: number, viewHeight: number): number {
+  let best = 0;
+  ZOOM_STEPS.forEach((z, i) => {
+    if (imageWidth * z <= viewWidth && imageHeight * z <= viewHeight) best = i;
+  });
+  return best;
+}

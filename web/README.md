@@ -1,3 +1,16 @@
 # web/
 
-편집기(정적 사이트). 로드맵 1단계에서 만든다. 프레임워크·빌드 도구는 1단계 시작 때 정하고 루트의 `CLAUDE.md`에 기록한다.
+편집기(정적 사이트). Vite + TypeScript, UI 프레임워크 없음.
+
+```bash
+npm install      # 처음 한 번
+npm run dev      # 개발 서버 → http://localhost:5173/pixel-forge/
+npm test         # 단위 테스트 (Vitest)
+npm run build    # 타입 검사 + 배포용 빌드 (dist/)
+```
+
+| 폴더 | 내용 |
+| --- | --- |
+| `src/core/` | 그림 데이터, 실행 취소 기록, 선·채우기 계산 (DOM 없음, 테스트 대상) |
+| `src/tools/` | 펜 · 지우개 · 채우기 · 스포이트 |
+| `src/ui/` | 화면 배치, 캔버스 표시, 아이콘 |
