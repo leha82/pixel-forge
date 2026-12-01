@@ -12,14 +12,14 @@
     },
     "prompt": { "type": "string", "description": "사용자 입력" },
     "promptExpanded": { "type": "string", "description": "보강된 프롬프트" },
-    "baseLayerPath": { "type": "string", "description": "참조 편집의 기준 스프라이트 Storage 경로 (edit)" },
+    "baseLayerPath": { "type": "string", "description": "참조 편집의 기준 스프라이트 이미지 문서 경로 users/{uid}/images/{imageId} (edit)" },
     "refPaths": {
       "type": "array",
       "items": { "type": "string" },
       "maxItems": 4,
-      "description": "첨부 이미지·스타일 레퍼런스 경로 (기준 포함 최대 4장)"
+      "description": "첨부 이미지·스타일 레퍼런스 이미지 문서 경로 (기준 포함 최대 4장)"
     },
-    "maskPath": { "type": "string", "description": "편집 영역 마스크 PNG 경로 (edit)" },
+    "maskPath": { "type": "string", "description": "편집 영역 마스크 PNG 이미지 문서 경로 (edit)" },
     "params": {
       "type": "object",
       "required": ["width", "height", "count", "profileId"],
@@ -35,7 +35,7 @@
       }
     },
     "status": { "type": "string", "enum": ["queued", "running", "done", "error"] },
-    "resultPaths": { "type": "array", "items": { "type": "string" } },
+    "resultPaths": { "type": "array", "items": { "type": "string" }, "description": "후보 PNG 이미지 문서 경로들" },
     "error": { "type": "string", "description": "실패 사유" },
     "createdAt": { "description": "Firestore Timestamp" }
   }

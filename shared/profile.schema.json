@@ -72,7 +72,7 @@
           "type": "array",
           "maxItems": 3,
           "items": { "type": "string" },
-          "description": "4단계. Storage users/{uid}/profiles/{profileId}/refs/… 경로"
+          "description": "4단계. 레퍼런스 이미지 문서 경로 users/{uid}/images/{imageId} (Storage 없이 Firestore에 저장)"
         },
         "loraId": { "type": "string", "description": "5단계. 이 프로필로 학습한 LoRA" }
       }

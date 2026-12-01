@@ -32,7 +32,7 @@ docs/         기획·UI·프롬프트 문서
 - 성격: 범용 도트 편집기. 특정 게임의 팔레트·세계관·캐릭터 이름을 코드에 하드코딩하지 않는다.
 - 작업 프로필: 팔레트(고정 여부 포함), 캔버스 크기 프리셋, 내보내기 규격, 세계관·캐릭터 설정, 프롬프트 규칙, 스타일 레퍼런스, LoRA를 묶는다. Firestore `users/{uid}/profiles/{profileId}`에 저장하고 JSON 파일로 가져오기·내보내기한다. 규격은 `shared/profile.schema.json`.
 - 호스팅: GitHub Pages (정적). 서버 코드를 `web/`에 두지 않는다. 레포는 **공개(public)**이므로 무료 Pages를 쓴다.
-- 저장: Firebase Auth + Firestore(작품 정보·작업 프로필·작업 큐) + Storage(그림·사진·레퍼런스·AI 결과).
+- 저장: Firebase **무료(Spark) 요금제**, Auth + Firestore만 쓴다(2026-12 결정, 카드 등록 없음). Cloud Storage는 Blaze가 필요해 쓰지 않는다. 그림·사진·레퍼런스·AI 결과는 Firestore 문서에 PNG/JPEG 바이트로 담는다(문서 하나 1MiB 이하: 그림은 레이어 × 프레임마다 문서 하나, 사진은 브라우저에서 줄여서). 한도(저장 1GiB, 하루 쓰기 2만 회 안팎)를 아껴 쓰게 자동 저장은 바뀐 그림만, 몇 초 간격으로 묶어 쓴다.
 - 웹 ↔ GPU 서버: Firestore `jobs/{jobId}` 작업 큐만 쓴다. 웹과 워커가 직접 통신하지 않는다. 워커는 작업에 적힌 `profileId`로 프로필을 읽는다.
 - 생성 모델: FLUX.2 [klein] 4B + 도트 LoRA. **9B·[dev]·Pixelization 등 비상업 라이선스 모델은 상업용 결과물 경로에 넣지 않는다.**
 - AI 결과 정리: proper-pixel-art로 픽셀 해상도 복원 → 프로필 팔레트로 고정.
@@ -61,11 +61,11 @@ docs/         기획·UI·프롬프트 문서
 
 ## 보안과 비밀 정보
 
-- Firebase 웹 설정값(apiKey 등)은 공개되어도 되는 값이지만, 접근 제어는 반드시 Firestore·Storage 보안 규칙으로 한다(본인 uid만 읽기·쓰기).
+- Firebase 웹 설정값(apiKey 등)은 공개되어도 되는 값이지만, 접근 제어는 반드시 Firestore 보안 규칙으로 한다(본인 uid만 읽기·쓰기).
 - **서비스 계정 키(`*.json`), `.env`, 토큰은 커밋하지 않는다.** 워커의 키는 연구실 서버에만 둔다.
 - 레포가 공개이므로 커밋한 내용은 누구나 볼 수 있다. 사용자 사진, 레퍼런스 원본, AI 결과물, **작업 프로필 내용(팔레트 값·세계관·캐릭터 설정)**은 레포에 넣지 않고 Firebase에 둔다. 테스트용 프로필이 필요하면 특정 작품과 무관한 예시 값만 쓴다. 커밋 전에 `git status`로 올라갈 파일을 확인한다.
 - 사용자별 하루 작업 수 상한을 둔다(GPU 독점 방지).
 
 ## Firebase·배포 작업에서 Claude가 하지 않는 것
 
-다음은 사용자가 직접 한다: Firebase 프로젝트 생성, Blaze 요금제 전환과 예산 알림, 콘솔에서 Auth·Firestore·Storage 활성화, GitHub Pages 설정, 서비스 계정 키 발급. Claude는 필요한 설정값과 절차를 안내한다.
+다음은 사용자가 직접 한다: Firebase 프로젝트 생성(무료 Spark 그대로, 요금제를 바꾸지 않는다), 콘솔에서 Auth·Firestore 활성화, GitHub Pages 설정, 서비스 계정 키 발급. Claude는 필요한 설정값과 절차를 안내한다.

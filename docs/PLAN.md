@@ -22,7 +22,7 @@
 | 저장소 | 게임과 별도 공개 GitHub 레포 | 독립 프로그램이다. 게임과는 출력 포맷(PNG 스프라이트 시트 + JSON)만 공유한다 |
 | 작품별 설정 | 작업 프로필 (Firestore 저장, JSON 파일로 가져오기·내보내기) | 게임별 팔레트·세계관을 코드에서 분리하고, 공개 레포에 비공개 설정이 올라가지 않게 한다 |
 | 웹 서비스 | GitHub Pages (정적 호스팅, PWA) | 무료이고 설치가 필요 없다. PWA로 설치하면 뒤로가기 버튼이 없는 독립 창으로 뜬다 |
-| 그림·사진 저장 | Firebase Auth + Firestore + Storage | 클라우드 자동 저장, 다른 PC에서 이어서 작업 가능 |
+| 그림·사진 저장 | Firebase Auth + Firestore, **무료(Spark) 요금제, Storage 없이** | 클라우드 자동 저장, 다른 PC에서 이어서 작업 가능. 도트 그림은 작아서 Firestore 문서에 PNG로 담는다. 카드를 등록하지 않아 요금이 나가지 않는다 |
 | AI 생성·변환 | 연구실 로컬 GPU 서버 (Python 워커) | 사용료가 없고 큰 모델도 돌릴 수 있다 |
 | 웹 ↔ GPU 서버 연결 | Firestore 작업 큐 (권장) | 서버가 밖으로 나가는 연결만 쓰므로 학교 방화벽에 포트를 열 필요가 없다 |
 | 생성 모델 | FLUX.2 [klein] 4B + 도트 LoRA | Apache 2.0이라 상업 이용이 가능하고, 참조 이미지를 넣는 편집을 지원한다 |
@@ -43,7 +43,7 @@
 | 스타일 레퍼런스 세트 | 프로필의 대표 그림 최대 3장 | 텍스트 생성, 사진 변환 | 4 |
 | 전용 LoRA | 이 프로필로 보정한 그림으로 학습한 LoRA | 생성 | 5 |
 
-- **저장:** Firestore `users/{uid}/profiles/{profileId}`, 레퍼런스 그림은 Storage `users/{uid}/profiles/{profileId}/refs/…`. 규격은 `shared/profile.schema.json`(초안).
+- **저장:** Firestore `users/{uid}/profiles/{profileId}`, 레퍼런스 그림은 줄여서 Firestore 이미지 문서 `users/{uid}/images/{imageId}`로. 규격은 `shared/profile.schema.json`(초안).
 - **가져오기·내보내기:** 프로필을 JSON 파일 하나로 내보내고 가져온다(레퍼런스 그림은 5단계 전까지 제외). 백업이나 다른 계정과의 공유에 쓴다.
 - **기본 프로필:** 처음 로그인하면 "기본" 프로필을 만든다. 팔레트 고정은 꺼져 있고, 일반적인 크기 프리셋만 들어 있다.
 - **레포와의 관계:** 프로필 내용은 레포에 커밋하지 않는다. 레포에는 프로필 규격(스키마)과 기본 프로필 값만 둔다.
@@ -53,17 +53,17 @@
 웹과 GPU 서버는 서로 직접 통신하지 않고, Firebase를 사이에 둔 작업 큐로만 주고받는다.
 
 ```
-[웹 편집기 · GitHub Pages] ──(업로드·작업 생성·구독)──▶ [Firebase: Auth / Firestore jobs·profiles / Storage]
+[웹 편집기 · GitHub Pages] ──(업로드·작업 생성·구독)──▶ [Firebase: Auth / Firestore jobs·profiles·images]
                                                               ▲
 [연구실 GPU 서버 · Python 워커] ──(구독·결과 업로드, 나가는 연결만)──┘
 ```
 
 작업 하나는 이렇게 흘러간다.
 
-1. 사용자가 사진·레퍼런스를 Storage에 올린다.
+1. 사용자가 사진·레퍼런스를 브라우저에서 줄여 Firestore 이미지 문서로 올린다(문서 하나 1MiB 이하).
 2. 웹이 Firestore에 작업 문서를 만든다 (status: queued, 사용할 프로필 ID 포함).
 3. GPU 워커가 jobs를 구독하다가 작업을 가져가 running으로 바꾼다.
-4. 워커가 작업의 프로필(팔레트, 세계관 설정, 프롬프트 규칙, 레퍼런스)과 Storage의 입력을 읽어 모델을 돌리고, 결과 PNG를 Storage에 올린다.
+4. 워커가 작업의 프로필(팔레트, 세계관 설정, 프롬프트 규칙, 레퍼런스)과 입력 이미지 문서를 읽어 모델을 돌리고, 결과 PNG를 Firestore 이미지 문서로 올린다.
 5. 워커가 상태를 done으로 바꾸면, 웹이 구독으로 이를 알아채고 결과를 새 레이어로 띄운다.
 
 ## 기능 범위
@@ -76,7 +76,7 @@
 | 작업 프로필 | 프로필 만들기·고르기·편집, JSON 가져오기·내보내기 | 브라우저 + Firebase | 1 |
 | 팔레트 | 프로필의 팔레트 사용. 팔레트 고정을 켜면 팔레트 밖의 색 사용 금지 | 브라우저 | 1 |
 | 애니메이션 | 프레임 목록, 어니언 스킨, 재생 미리보기 | 브라우저 | 1 |
-| 저장·불러오기 | Firestore·Storage 자동 저장, IndexedDB 임시 저장(오프라인·탭 닫힘 대비), 페이지 이탈 경고 | 브라우저 + Firebase | 1 |
+| 저장·불러오기 | Firestore 자동 저장(그림은 레이어 × 프레임마다 PNG로 문서에 담음), IndexedDB 임시 저장(오프라인·탭 닫힘·한도 초과 대비), 페이지 이탈 경고 | 브라우저 + Firebase | 1 |
 | 내보내기 | PNG, 스프라이트 시트 + JSON(프로필의 내보내기 규격) 다운로드 | 브라우저 | 1 |
 | 단순 변환 | 이미지 축소, 색 수 줄이기, 프로필 팔레트로 매핑 (pyxelate 방식을 JS로 이식) | 브라우저 | 2 |
 | 텍스트 생성 | 텍스트 프롬프트 → 스프라이트 초안 4장 (스타일 레퍼런스는 선택) | GPU 서버 | 3 |
@@ -155,24 +155,23 @@ GPU 서버는 Firestore의 작업 문서를 구독하는 Python 워커 하나로
 | uid | 요청한 사용자 |
 | type | generate · edit · photo2pixel · icon · cleanup |
 | prompt, promptExpanded | 사용자 입력, 보강된 프롬프트 |
-| baseLayerPath | 참조 편집의 기준 스프라이트 (edit) |
-| refPaths | 첨부 이미지와 스타일 레퍼런스 경로 (기준 포함 최대 4장) |
-| maskPath | 편집 영역 마스크 PNG (edit) |
+| baseLayerPath | 참조 편집의 기준 스프라이트 이미지 문서 경로 (edit) |
+| refPaths | 첨부 이미지와 스타일 레퍼런스 이미지 문서 경로 (기준 포함 최대 4장) |
+| maskPath | 편집 영역 마스크 PNG 이미지 문서 경로 (edit) |
 | params | 크기, 후보 수, 프로필 ID, seed |
 | status | queued → running → done 또는 error |
-| resultPaths, error | 후보 PNG 경로들, 실패 사유 |
+| resultPaths, error | 후보 PNG 이미지 문서 경로들, 실패 사유 |
 | createdAt | 생성 시각 |
 
-**Storage 경로**
+**이미지 문서** (Cloud Storage 대신. 무료 요금제는 Storage를 쓸 수 없다)
 
-- `users/{uid}/projects/…`: 편집 중인 작품
-- `users/{uid}/profiles/{profileId}/refs/…`: 프로필의 스타일 레퍼런스
-- `users/{uid}/uploads/…`: 사진·레퍼런스 원본
-- `users/{uid}/ai/{jobId}.png`: AI 결과
+- `users/{uid}/projects/{projectId}/cels/{celId}`: 편집 중인 작품의 그림. 레이어 × 프레임마다 PNG 하나(도트라 보통 1KB 안팎).
+- `users/{uid}/images/{imageId}`: 사진·레퍼런스·마스크·AI 결과. `kind`(ref · upload · mask · ai), 크기, PNG/JPEG 바이트. 사진·레퍼런스는 브라우저에서 긴 변 768px 이하로 줄여 1MiB 안에 넣는다.
+- Firestore 문서 하나는 1MiB까지라, 큰 데이터는 이렇게 나눠 담는다.
 
 **보안**
 
-- Firestore·Storage 규칙: 본인 uid의 문서와 파일만 읽고 쓸 수 있게 한다. 프로필도 마찬가지다.
+- Firestore 규칙: 본인 uid의 문서만 읽고 쓸 수 있게 한다. 프로필·이미지 문서도 마찬가지다.
 - 워커는 Admin SDK 서비스 계정 키로 접근한다. 키는 서버에만 두고 레포에 커밋하지 않는다.
 - 사용자별 하루 작업 수에 상한을 둬서 GPU 독점을 막는다.
 
@@ -204,15 +203,16 @@ GPU 서버는 Firestore의 작업 문서를 구독하는 Python 워커 하나로
 
 ## 리스크와 주의사항
 
-시작 전에 꼭 할 일은 두 가지다. Firebase를 Blaze 요금제로 전환하면서 예산 알림을 설정하는 것, 그리고 상업용 결과물에 쓸 모델의 라이선스를 확인하는 것이다.
+시작 전에 꼭 할 일은 상업용 결과물에 쓸 모델의 라이선스를 확인하는 것이다. Firebase는 무료(Spark) 요금제로 쓰고 카드를 등록하지 않는다.
 
 | 리스크 | 내용 | 대응 |
 | --- | --- | --- |
-| Firebase 요금제 | [Cloud Storage for Firebase는 Blaze(종량제) 요금제가 필수](https://firebase.google.com/docs/storage/faqs-storage-changes-announced-sept-2024)다. 무료 사용량은 Blaze에서도 유지된다 | 카드를 등록하고 예산 알림을 설정한다 |
+| Firebase 요금제 | [Cloud Storage는 Blaze(종량제) 요금제가 필수](https://firebase.google.com/docs/storage/faqs-storage-changes-announced-sept-2024)라 무료(Spark)에서는 쓸 수 없다. Firestore 무료 한도는 저장 1GiB, 하루 쓰기 2만·읽기 5만 회 안팎이다 | Storage 없이 그림을 Firestore 문서에 PNG로 담는다. 자동 저장은 몇 초 간격으로 바뀐 그림만 쓴다. 한도를 넘으면 그날은 IndexedDB에 남겼다가 다음 날 올린다. 무료 요금제는 한도를 넘어도 청구하지 않고 멈추기만 한다 |
+| 문서 크기 | Firestore 문서 하나는 1MiB까지다 | 그림은 레이어 × 프레임 단위 문서로 나누고, 사진·레퍼런스는 브라우저에서 줄여 올린다 |
 | 학교 네트워크 | 연구실 서버를 외부에 열려면 전산 정책 확인이 필요하다 | Firestore 큐 방식으로 포트를 열지 않는다 |
 | 모델 라이선스 | 9B·[dev]·Pixelization은 비상업 라이선스다 | 상업용 결과물은 4B + 상업 이용 가능한 LoRA로만 만든다 |
 | 저작권 | 상용 게임 스프라이트를 레퍼런스나 학습 데이터로 쓰면 문제가 될 수 있다 | 직접 그리거나 보정한 레퍼런스 세트만 쓴다 |
-| 사진 개인정보 | 타인 얼굴이 나온 사진이 업로드될 수 있다 | 본인 사진 또는 동의받은 사진만 쓰고, Storage 규칙으로 본인만 접근하게 한다 |
+| 사진 개인정보 | 타인 얼굴이 나온 사진이 업로드될 수 있다 | 본인 사진 또는 동의받은 사진만 쓰고, Firestore 규칙으로 본인만 접근하게 한다. 사진 → 도트 변환(2단계)은 브라우저 안에서만 하고 올리지 않는다 |
 | 프레임 일관성 | AI로는 애니메이션 프레임 간 일관성을 맞추기 어렵다 | AI는 1프레임 초안만 만들고 나머지는 편집기에서 만든다 |
 | 서버 다운 | 연구실 서버가 꺼지면 AI 기능이 멈춘다 | 작업은 큐에 남기고, UI에 "대기 중" 상태를 표시한다 |
 | 개발·서버 겸용 | 연구실 서버가 개발 PC이기도 해서 재부팅·Windows 업데이트·다른 GPU 작업과 겹치면 AI 작업이 멈추거나 느려진다 | 자동 시작 등록, Windows 업데이트 재시작 시간을 사용 시간 밖으로 설정, 워커는 한 번에 작업 하나만 처리 |
@@ -224,8 +224,8 @@ GPU 서버는 Firestore의 작업 문서를 구독하는 Python 워커 하나로
 
 - [FLUX.2 [klein] 발표 (Black Forest Labs)](https://bfl.ai/blog/flux2-klein-towards-interactive-visual-intelligence)
 - [FLUX.2 GitHub 저장소와 모델별 라이선스](https://github.com/black-forest-labs/flux2)
-- [Cloud Storage for Firebase 요금제 변경 FAQ](https://firebase.google.com/docs/storage/faqs-storage-changes-announced-sept-2024)
-- [Cloud Functions for Firebase FAQ (Blaze 요금제)](https://firebase.google.com/docs/functions/faq-and-troubleshooting)
+- [Cloud Storage for Firebase 요금제 변경 FAQ](https://firebase.google.com/docs/storage/faqs-storage-changes-announced-sept-2024) (Storage를 쓰지 않는 이유)
+- [Firestore 사용량 한도](https://firebase.google.com/docs/firestore/quotas) · [Firebase 요금제](https://firebase.google.com/pricing)
 - [pixel-art-lora (FLUX.2 klein 4B용)](https://huggingface.co/limbicnation/pixel-art-lora)
 - [proper-pixel-art](https://pypi.org/project/proper-pixel-art/)
 - [pyxelate](https://github.com/sedthh/pyxelate)

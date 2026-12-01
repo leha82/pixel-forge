@@ -28,7 +28,7 @@ CLAUDE.md의 규칙과 docs/UI.md의 화면 구성을 따른다.
 1-c. 레이어, 작업 프로필(기본·팔레트·크기 탭, 팔레트 고정, .hex·.gpl 가져오기, JSON 가져오기·내보내기). 이 단계에서는 IndexedDB에만 저장
 1-d. 프레임·어니언 스킨·재생
 1-e. PNG / 스프라이트 시트 + JSON 내보내기 (프로필의 내보내기 규격 사용)
-1-f. Firebase 로그인, 작품·프로필의 Firestore·Storage 자동 저장, IndexedDB 임시 저장, 이탈 경고
+1-f. Firebase 로그인, 작품·프로필의 Firestore 자동 저장(Storage 없이, 그림은 PNG로 문서에), IndexedDB 임시 저장, 이탈 경고
 1-g. GitHub Pages 배포(GitHub Actions), PWA
 ```
 
