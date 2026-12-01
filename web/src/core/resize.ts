@@ -1,4 +1,6 @@
 import { isTransparent } from './color';
+import type { PixelDocument } from './document';
+import type { LayerImageChange } from './history';
 import { PixelImage } from './pixelImage';
 
 export const MIN_CANVAS_SIZE = 8;
@@ -78,4 +80,19 @@ export function resizeImage(src: PixelImage, plan: ResizePlan): PixelImage {
     }
   }
   return dst;
+}
+
+/** 모든 레이어에서 잘려 나가는 칠한 픽셀 수의 합. */
+export function countLostPixelsInDocument(doc: PixelDocument, plan: ResizePlan): number {
+  return doc.layers.reduce((sum, layer) => sum + countLostPixels(layer.image, plan), 0);
+}
+
+/** 모든 레이어를 같은 계획으로 바꾼다. 바뀐 내용을 돌려주므로 실행 취소 기록에 넣는다. */
+export function resizeDocument(doc: PixelDocument, plan: ResizePlan): LayerImageChange[] {
+  return doc.layers.map((layer) => {
+    const before = layer.image;
+    const after = resizeImage(before, plan);
+    layer.image = after;
+    return { layer, before, after };
+  });
 }

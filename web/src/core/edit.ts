@@ -13,7 +13,8 @@ export interface PixelEdit {
  * 같은 픽셀을 여러 번 칠해도 처음 색 하나만 기억하므로, 되돌리면 획 전체가 한 번에 사라진다.
  */
 export class EditRecorder {
-  private readonly image: PixelImage;
+  /** 칠하는 대상 그림 */
+  readonly image: PixelImage;
   private readonly before = new Map<number, Color>();
 
   constructor(image: PixelImage) {

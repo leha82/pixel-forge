@@ -13,6 +13,7 @@ function createBrush(id: ToolId, label: string, shortcut: string, colorOf: (ctx:
     id,
     label,
     shortcut,
+    paints: true,
     pointerDown(ctx, x, y) {
       recorder = ctx.beginEdit();
       recorder.paint(x, y, colorOf(ctx));
@@ -40,6 +41,7 @@ const fill: Tool = {
   id: 'fill',
   label: '채우기',
   shortcut: 'G',
+  paints: true,
   pointerDown(ctx, x, y) {
     const recorder = ctx.beginEdit();
     floodFill(ctx.image, x, y, ctx.color, recorder);
@@ -49,10 +51,10 @@ const fill: Tool = {
   pointerUp() {},
 };
 
-/** 누른 곳(끌면 지나가는 곳)의 색을 현재 색으로 고른다. 투명한 픽셀은 무시한다. */
+/** 누른 곳(끌면 지나가는 곳)에 보이는 색을 현재 색으로 고른다. 투명한 곳은 무시한다. */
 function pick(ctx: ToolContext, x: number, y: number): void {
   if (!ctx.image.inBounds(x, y)) return;
-  const color = ctx.image.get(x, y);
+  const color = ctx.sampleColor(x, y);
   if (!isTransparent(color)) ctx.setColor(color);
 }
 
@@ -60,6 +62,7 @@ const eyedropper: Tool = {
   id: 'eyedropper',
   label: '스포이트',
   shortcut: 'I',
+  paints: false,
   pointerDown: pick,
   pointerMove: pick,
   pointerUp() {},

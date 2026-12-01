@@ -1,18 +1,31 @@
+import type { Layer, LayerState, PixelDocument } from './document';
 import { applyEdit, type PixelEdit } from './edit';
 import type { PixelImage } from './pixelImage';
 
 export const DEFAULT_HISTORY_LIMIT = 200;
 
+/** 크기 변경 때 레이어 하나의 그림이 어떻게 바뀌었는지 */
+export interface LayerImageChange {
+  readonly layer: Layer;
+  readonly before: PixelImage;
+  readonly after: PixelImage;
+}
+
 /**
  * 실행 취소 한 단위.
- * - `pixels`: 같은 그림 안에서 바뀐 픽셀들(획, 채우기)
- * - `resize`: 크기 변경. 바꾸기 전·후 그림을 통째로 기억하고, 되돌리면 그림 자체를 바꿔 끼운다.
+ * - `pixels`: 한 그림 안에서 바뀐 픽셀들(획, 채우기)
+ * - `resize`: 모든 레이어의 그림을 새 크기의 그림으로 갈아 끼움
+ * - `layers`: 레이어 추가·삭제·순서 바꾸기
  */
 type HistoryEntry =
-  | { readonly kind: 'pixels'; readonly edit: PixelEdit }
-  | { readonly kind: 'resize'; readonly before: PixelImage; readonly after: PixelImage };
+  | { readonly kind: 'pixels'; readonly image: PixelImage; readonly edit: PixelEdit }
+  | { readonly kind: 'resize'; readonly changes: readonly LayerImageChange[] }
+  | { readonly kind: 'layers'; readonly before: LayerState; readonly after: LayerState };
 
-/** 실행 취소·다시 실행 기록. 새 편집이 들어오면 다시 실행 기록은 지운다. */
+/**
+ * 실행 취소·다시 실행 기록. 새 편집이 들어오면 다시 실행 기록은 지운다.
+ * 기록은 그림·레이어 객체를 직접 가리킨다. 순서대로만 되돌리므로 각 기록이 가리키는 대상은 그 시점의 상태와 같다.
+ */
 export class History {
   private readonly undoStack: HistoryEntry[] = [];
   private readonly redoStack: HistoryEntry[] = [];
@@ -30,38 +43,55 @@ export class History {
     return this.redoStack.length > 0;
   }
 
-  push(edit: PixelEdit): void {
-    this.pushEntry({ kind: 'pixels', edit });
+  /** `image`에 이미 적용된 픽셀 편집을 기록한다. */
+  pushPixels(image: PixelImage, edit: PixelEdit): void {
+    this.push({ kind: 'pixels', image, edit });
   }
 
-  /** `before`는 크기를 바꾸기 전 그림, `after`는 새로 만든 그림. 이후 편집은 `after`에 한다. */
-  pushResize(before: PixelImage, after: PixelImage): void {
-    this.pushEntry({ kind: 'resize', before, after });
+  /** 이미 적용된 크기 변경을 기록한다. */
+  pushResize(changes: readonly LayerImageChange[]): void {
+    this.push({ kind: 'resize', changes });
   }
 
-  /** 되돌린 뒤 편집할 그림을 돌려준다(크기 변경을 되돌리면 이전 그림). 기록이 없으면 null. */
-  undo(image: PixelImage): PixelImage | null {
+  /** 이미 적용된 레이어 구성 변경을 기록한다. */
+  pushLayers(before: LayerState, after: LayerState): void {
+    this.push({ kind: 'layers', before, after });
+  }
+
+  undo(doc: PixelDocument): boolean {
     const entry = this.undoStack.pop();
-    if (!entry) return null;
+    if (!entry) return false;
+    apply(doc, entry, 'undo');
     this.redoStack.push(entry);
-    if (entry.kind === 'resize') return entry.before;
-    applyEdit(image, entry.edit, 'undo');
-    return image;
+    return true;
   }
 
-  /** 다시 실행한 뒤 편집할 그림을 돌려준다. 기록이 없으면 null. */
-  redo(image: PixelImage): PixelImage | null {
+  redo(doc: PixelDocument): boolean {
     const entry = this.redoStack.pop();
-    if (!entry) return null;
+    if (!entry) return false;
+    apply(doc, entry, 'redo');
     this.undoStack.push(entry);
-    if (entry.kind === 'resize') return entry.after;
-    applyEdit(image, entry.edit, 'redo');
-    return image;
+    return true;
   }
 
-  private pushEntry(entry: HistoryEntry): void {
+  private push(entry: HistoryEntry): void {
     this.undoStack.push(entry);
     if (this.undoStack.length > this.limit) this.undoStack.shift();
     this.redoStack.length = 0;
+  }
+}
+
+function apply(doc: PixelDocument, entry: HistoryEntry, direction: 'undo' | 'redo'): void {
+  const undo = direction === 'undo';
+  switch (entry.kind) {
+    case 'pixels':
+      applyEdit(entry.image, entry.edit, direction);
+      break;
+    case 'resize':
+      for (const change of entry.changes) change.layer.image = undo ? change.before : change.after;
+      break;
+    case 'layers':
+      doc.restore(undo ? entry.before : entry.after);
+      break;
   }
 }

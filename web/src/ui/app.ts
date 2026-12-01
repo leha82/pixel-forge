@@ -1,20 +1,21 @@
 import { colorToHex, hexToColor, type Color } from '../core/color';
+import { PixelDocument } from '../core/document';
 import { EditRecorder } from '../core/edit';
 import { History } from '../core/history';
-import { PixelImage } from '../core/pixelImage';
 import {
   MAX_CANVAS_SIZE,
   MIN_CANVAS_SIZE,
   clampCanvasSize,
-  countLostPixels,
+  countLostPixelsInDocument,
   planResize,
-  resizeImage,
+  resizeDocument,
   type ResizeMode,
 } from '../core/resize';
 import type { Tool, ToolContext } from '../tools/tool';
 import { TOOLS } from '../tools/tools';
 import { CanvasView, GRID_MIN_ZOOM, ZOOM_STEPS, fitZoomIndex } from './canvasView';
 import { ICONS } from './icons';
+import { LayerPanel } from './layerPanel';
 
 const INITIAL_SIZE = { width: 16, height: 24 } as const;
 
@@ -40,6 +41,8 @@ const RESIZE_MODES: ReadonlyArray<{ mode: ResizeMode; label: string; hint: strin
 const INITIAL_COLOR = '#000000';
 /** 처음 배율을 정할 때 캔버스 둘레에 남길 여백(px) */
 const FIT_MARGIN = 48;
+/** 안내 메시지를 보여 주는 시간(ms) */
+const TOAST_MS = 2500;
 
 /** 1-a 범위 밖이라 자리만 두는 도구 */
 const PLACEHOLDER_TOOLS = [
@@ -62,14 +65,20 @@ function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 export class App {
-  private image = new PixelImage(INITIAL_SIZE.width, INITIAL_SIZE.height);
+  private readonly doc = new PixelDocument(INITIAL_SIZE.width, INITIAL_SIZE.height);
   private readonly history = new History();
   private readonly view: CanvasView;
+  private readonly layerPanel: LayerPanel;
   private readonly root: HTMLElement;
   private color: Color = hexToColor(INITIAL_COLOR);
   private activeTool: Tool = TOOLS[0]!;
   private zoomIndex = 0;
   private stroking = false;
+  /** 숨긴 레이어라서 이번 누름을 무시하는 중 */
+  private blockedStroke = false;
+  /** 마지막으로 화면에 맞춘 캔버스 크기. 실행 취소로 크기가 바뀌었는지 알아보는 데 쓴다. */
+  private shownSize = { width: 0, height: 0 };
+  private toastTimer = 0;
   private resizeMode: ResizeMode = 'scale';
 
   private readonly toolButtons = new Map<Tool, HTMLButtonElement>();
@@ -90,6 +99,7 @@ export class App {
     sizeForm: HTMLFormElement;
     sizeWidth: HTMLInputElement;
     sizeHeight: HTMLInputElement;
+    toast: HTMLElement;
   };
 
   constructor(root: HTMLElement) {
@@ -110,29 +120,54 @@ export class App {
       sizeForm: query(root, '[data-size-form]'),
       sizeWidth: query(root, '[data-size-width]'),
       sizeHeight: query(root, '[data-size-height]'),
+      toast: query(root, '[data-toast]'),
     };
 
-    this.view = new CanvasView(this.image, {
+    this.view = new CanvasView(this.doc, {
       down: (x, y) => {
+        if (this.activeTool.paints && !this.doc.activeLayer.visible) {
+          this.blockedStroke = true;
+          this.showToast('숨긴 레이어에는 그릴 수 없습니다. 레이어를 보이게 한 뒤 그려 주세요.');
+          return;
+        }
         this.stroking = true;
         this.activeTool.pointerDown(this.toolContext, x, y);
         this.view.render();
       },
       move: (x, y) => {
+        if (this.blockedStroke) return;
         this.activeTool.pointerMove(this.toolContext, x, y);
         this.view.render();
       },
       up: () => {
+        if (this.blockedStroke) {
+          this.blockedStroke = false;
+          return;
+        }
         this.activeTool.pointerUp(this.toolContext);
         this.stroking = false;
-        this.view.render();
-        this.updateHistoryButtons();
+        this.refresh();
       },
       hover: (p) => {
         this.els.cursor.textContent = p ? `x ${p.x} · y ${p.y}` : '';
       },
     });
     query(root, '.canvas-frame').append(this.view.element);
+
+    this.layerPanel = new LayerPanel(query(root, '[data-layer-panel]'), this.doc, {
+      select: (id) => {
+        if (this.doc.setActive(id)) this.layerPanel.render();
+      },
+      setVisible: (id, visible) => {
+        if (this.doc.setVisible(id, visible)) this.refresh();
+      },
+      rename: (id, name) => {
+        if (this.doc.renameLayer(id, name)) this.layerPanel.render();
+      },
+      add: () => this.changeLayers(() => this.doc.addLayer() !== null),
+      remove: (id) => this.changeLayers(() => this.doc.removeLayer(id)),
+      move: (id, delta) => this.changeLayers(() => this.doc.moveLayer(id, delta)),
+    });
 
     this.buildToolbar();
     this.buildSizeBar();
@@ -142,8 +177,10 @@ export class App {
     this.setResizeMode(this.resizeMode);
     this.updateSizeControls();
     this.updateHistoryButtons();
+    this.layerPanel.render();
 
     // 레이아웃이 잡힌 뒤 화면에 맞는 배율로 시작한다.
+    this.shownSize = { width: this.doc.width, height: this.doc.height };
     requestAnimationFrame(() => this.fitZoom());
   }
 
@@ -153,22 +190,23 @@ export class App {
     const self = this;
     return {
       get image() {
-        return self.image;
+        return self.doc.activeLayer.image;
       },
       get color() {
         return self.color;
       },
+      sampleColor: (x, y) => self.doc.colorAt(x, y),
       setColor: (color) => self.setColor(color),
-      beginEdit: () => new EditRecorder(self.image),
+      beginEdit: () => new EditRecorder(self.doc.activeLayer.image),
       commitEdit: (recorder) => {
         const edit = recorder.finish();
-        if (edit) self.history.push(edit);
+        if (edit) self.history.pushPixels(recorder.image, edit);
       },
     };
   }
 
   private template(): string {
-    const { width, height } = this.image;
+    const { width, height } = this.doc;
     return `
       <header class="topbar">
         <div class="topbar-left">
@@ -229,16 +267,14 @@ export class App {
           <div class="viewport">
             <div class="canvas-frame"></div>
           </div>
+          <div class="toast" role="status" aria-live="polite" data-toast hidden></div>
 
           <div class="bottom">
             <section class="panel" aria-label="프레임">
               <h2 class="panel-title">프레임</h2>
               <p class="muted">준비 중</p>
             </section>
-            <section class="panel" aria-label="레이어">
-              <h2 class="panel-title">레이어</h2>
-              <p class="muted">준비 중</p>
-            </section>
+            <section class="panel layer-panel" aria-label="레이어" data-layer-panel></section>
           </div>
         </main>
 
@@ -399,7 +435,7 @@ export class App {
   private fitZoom(): void {
     const { clientWidth, clientHeight } = this.els.viewport;
     this.setZoomIndex(
-      fitZoomIndex(this.image.width, this.image.height, clientWidth - FIT_MARGIN, clientHeight - FIT_MARGIN),
+      fitZoomIndex(this.doc.width, this.doc.height, clientWidth - FIT_MARGIN, clientHeight - FIT_MARGIN),
     );
   }
 
@@ -415,37 +451,57 @@ export class App {
   /** 캔버스 크기를 바꾼다. 칠한 픽셀이 잘리면 먼저 묻는다. */
   private resizeCanvas(width: number, height: number): void {
     if (this.stroking) return;
-    const before = this.image;
-    if (width === before.width && height === before.height) {
+    const doc = this.doc;
+    if (width === doc.width && height === doc.height) {
       this.updateSizeControls();
       return;
     }
-    const plan = planResize(before.width, before.height, width, height, this.resizeMode);
-    const lost = countLostPixels(before, plan);
+    const plan = planResize(doc.width, doc.height, width, height, this.resizeMode);
+    const lost = countLostPixelsInDocument(doc, plan);
     if (lost > 0 && !window.confirm(`칠한 픽셀 ${lost}개가 잘립니다. 계속할까요?`)) {
       this.updateSizeControls();
       return;
     }
-    const after = resizeImage(before, plan);
-    this.history.pushResize(before, after);
-    this.showImage(after);
-    this.updateHistoryButtons();
+    this.history.pushResize(resizeDocument(doc, plan));
+    this.refresh();
   }
 
-  /** 편집할 그림을 바꿔 끼우고, 크기가 달라졌으면 배율과 크기 표시를 갱신한다. */
-  private showImage(image: PixelImage): void {
-    const sizeChanged = image.width !== this.image.width || image.height !== this.image.height;
-    this.image = image;
-    this.view.setImage(image);
-    this.view.render();
+  /** 레이어 추가·삭제·순서 바꾸기를 하고, 실제로 바뀌었으면 실행 취소 기록에 남긴다. */
+  private changeLayers(change: () => boolean): void {
+    if (this.stroking) return;
+    const before = this.doc.snapshot();
+    if (!change()) return;
+    this.history.pushLayers(before, this.doc.snapshot());
+    this.refresh();
+  }
+
+  /** 그림·레이어가 바뀐 뒤 화면 전체를 맞춘다. 크기가 달라졌으면 배율과 크기 표시도 갱신한다. */
+  private refresh(): void {
+    const { width, height } = this.doc;
+    const sizeChanged = width !== this.shownSize.width || height !== this.shownSize.height;
+    this.shownSize = { width, height };
     if (sizeChanged) {
       this.updateSizeControls();
       this.fitZoom();
+    } else {
+      this.view.render();
     }
+    this.layerPanel.render();
+    this.updateHistoryButtons();
+  }
+
+  private showToast(message: string): void {
+    const toast = this.els.toast;
+    toast.textContent = message;
+    toast.hidden = false;
+    window.clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => {
+      toast.hidden = true;
+    }, TOAST_MS);
   }
 
   private updateSizeControls(): void {
-    const { width, height } = this.image;
+    const { width, height } = this.doc;
     this.els.resolution.textContent = `${width} × ${height}`;
     this.els.sizeWidth.value = String(width);
     this.els.sizeHeight.value = String(height);
@@ -456,16 +512,12 @@ export class App {
 
   private undo(): void {
     if (this.stroking) return;
-    const image = this.history.undo(this.image);
-    if (image) this.showImage(image);
-    this.updateHistoryButtons();
+    if (this.history.undo(this.doc)) this.refresh();
   }
 
   private redo(): void {
     if (this.stroking) return;
-    const image = this.history.redo(this.image);
-    if (image) this.showImage(image);
-    this.updateHistoryButtons();
+    if (this.history.redo(this.doc)) this.refresh();
   }
 
   private updateHistoryButtons(): void {

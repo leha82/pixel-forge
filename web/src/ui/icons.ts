@@ -14,4 +14,9 @@ export const ICONS = {
   redo: svg('<path d="M13 4l3.5 3.5L13 11"/><path d="M16.5 7.5h-8a4.5 4.5 0 000 9H11"/>'),
   minus: svg('<path d="M5 10h10"/>'),
   plus: svg('<path d="M5 10h10M10 5v10"/>'),
+  arrowUp: svg('<path d="M10 16V4M5 9l5-5 5 5"/>'),
+  arrowDown: svg('<path d="M10 4v12M5 11l5 5 5-5"/>'),
+  trash: svg('<path d="M4 6h12M8 6V4h4v2M6 6l.8 10h6.4L14 6"/>'),
+  eye: svg('<path d="M2.5 10S5.2 5 10 5s7.5 5 7.5 5-2.7 5-7.5 5-7.5-5-7.5-5z"/><circle cx="10" cy="10" r="2.2"/>'),
+  eyeOff: svg('<path d="M4 4l12 12"/><path d="M8.2 5.3A7.6 7.6 0 0110 5c4.8 0 7.5 5 7.5 5a12.6 12.6 0 01-2 2.6M12.6 14.4A6.6 6.6 0 0110 15c-4.8 0-7.5-5-7.5-5a12.7 12.7 0 013.1-3.6"/>'),
 } as const;

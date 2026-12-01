@@ -1,5 +1,13 @@
 import type { PixelImage } from '../core/pixelImage';
 
+/** 화면에 보여 줄 그림. 레이어 문서(PixelDocument)가 이 모양을 갖는다. */
+export interface CanvasSource {
+  readonly width: number;
+  readonly height: number;
+  /** 아래에서 위 순서로 겹쳐 그린다. */
+  visibleImages(): readonly PixelImage[];
+}
+
 /** 화면 픽셀 크기 단계 (UI.md 배율 바) */
 export const ZOOM_STEPS = [1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 32] as const;
 /** 화면 픽셀이 이 크기 이상일 때만 격자를 그린다. */
@@ -18,40 +26,22 @@ export interface CanvasPointerHandlers {
   hover(point: { x: number; y: number } | null): void;
 }
 
-/** 그림을 정수 배율로 확대해 보여 주고, 마우스 입력을 캔버스 픽셀 좌표로 바꿔 넘긴다. */
+/** 레이어들을 겹쳐 정수 배율로 확대해 보여 주고, 마우스 입력을 캔버스 픽셀 좌표로 바꿔 넘긴다. */
 export class CanvasView {
   readonly element: HTMLCanvasElement;
-  private image: PixelImage;
+  private readonly doc: CanvasSource;
+  /** 레이어 하나를 원본 크기로 옮겨 두는 곳. 화면에는 이것을 보간 없이 확대해서 겹친다. */
   private readonly source: HTMLCanvasElement;
-  private imageData: ImageData;
   private zoom: number = ZOOM_STEPS[0];
   private pressedPointer: number | null = null;
 
-  constructor(image: PixelImage, handlers: CanvasPointerHandlers) {
+  constructor(doc: CanvasSource, handlers: CanvasPointerHandlers) {
+    this.doc = doc;
     this.element = document.createElement('canvas');
     this.element.className = 'pixel-canvas';
     this.element.setAttribute('role', 'img');
-
-    // 원본 크기 그대로의 그림. 화면에는 이것을 보간 없이 확대해서 그린다.
     this.source = document.createElement('canvas');
-    this.image = image;
-    this.imageData = this.attach(image);
-
     this.bindPointer(handlers);
-  }
-
-  /** 보여 줄 그림을 바꾼다(크기 변경, 크기 변경 실행 취소). 다시 그리는 것은 부르는 쪽에서 한다. */
-  setImage(image: PixelImage): void {
-    if (image === this.image) return;
-    this.image = image;
-    this.imageData = this.attach(image);
-  }
-
-  private attach(image: PixelImage): ImageData {
-    this.source.width = image.width;
-    this.source.height = image.height;
-    this.element.setAttribute('aria-label', `도트 캔버스 ${image.width} × ${image.height}`);
-    return new ImageData(image.data, image.width, image.height);
   }
 
   get zoomLevel(): number {
@@ -68,7 +58,7 @@ export class CanvasView {
   }
 
   render(): void {
-    const { width, height } = this.image;
+    const { width, height } = this.doc;
     const z = this.zoom;
     const cssWidth = width * z;
     const cssHeight = height * z;
@@ -82,6 +72,11 @@ export class CanvasView {
       this.element.height = backingHeight;
       this.element.style.width = `${cssWidth}px`;
       this.element.style.height = `${cssHeight}px`;
+      this.element.setAttribute('aria-label', `도트 캔버스 ${width} × ${height}`);
+    }
+    if (this.source.width !== width || this.source.height !== height) {
+      this.source.width = width;
+      this.source.height = height;
     }
 
     const ctx = this.element.getContext('2d');
@@ -101,9 +96,11 @@ export class CanvasView {
       }
     }
 
-    // 2) 그림 (보간 없이 정수 배율 확대)
-    sourceCtx.putImageData(this.imageData, 0, 0);
-    ctx.drawImage(this.source, 0, 0, cssWidth, cssHeight);
+    // 2) 보이는 레이어를 아래부터 겹친다 (보간 없이 정수 배율 확대)
+    for (const image of this.doc.visibleImages()) {
+      sourceCtx.putImageData(new ImageData(image.data, width, height), 0, 0);
+      ctx.drawImage(this.source, 0, 0, cssWidth, cssHeight);
+    }
 
     // 3) 격자
     if (this.gridVisible) {
@@ -125,8 +122,8 @@ export class CanvasView {
   private toPixel(event: PointerEvent): { x: number; y: number } {
     const rect = this.element.getBoundingClientRect();
     return {
-      x: Math.floor(((event.clientX - rect.left) / rect.width) * this.image.width),
-      y: Math.floor(((event.clientY - rect.top) / rect.height) * this.image.height),
+      x: Math.floor(((event.clientX - rect.left) / rect.width) * this.doc.width),
+      y: Math.floor(((event.clientY - rect.top) / rect.height) * this.doc.height),
     };
   }
 
@@ -145,7 +142,8 @@ export class CanvasView {
 
     el.addEventListener('pointermove', (e) => {
       const p = this.toPixel(e);
-      handlers.hover(this.image.inBounds(p.x, p.y) ? p : null);
+      const inside = p.x >= 0 && p.y >= 0 && p.x < this.doc.width && p.y < this.doc.height;
+      handlers.hover(inside ? p : null);
       if (e.pointerId === this.pressedPointer) handlers.move(p.x, p.y);
     });
 
