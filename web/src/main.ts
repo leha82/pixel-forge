@@ -22,3 +22,12 @@ async function start(): Promise<void> {
 }
 
 void start();
+
+// 배포본에서만 서비스 워커를 켠다(한 번 연 뒤에는 오프라인에서도 열림). 개발 서버에서는 캐시가 방해되므로 끈다.
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch((e: unknown) => {
+      console.warn('서비스 워커를 등록하지 못했습니다.', e);
+    });
+  });
+}

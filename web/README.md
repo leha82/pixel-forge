@@ -7,7 +7,12 @@ npm install      # 처음 한 번
 npm run dev      # 개발 서버 → http://localhost:5173/pixel-forge/
 npm test         # 단위 테스트 (Vitest)
 npm run build    # 타입 검사 + 배포용 빌드 (dist/)
+npm run preview  # 배포용 빌드를 로컬에서 열기 → http://localhost:4173/pixel-forge/
 ```
+
+배포: main에 `web/` 변경이 push되면 GitHub Actions(`.github/workflows/deploy.yml`)가 테스트·빌드 후 GitHub Pages에 올린다. 처음 한 번은 레포 Settings → Pages → Source를 **GitHub Actions**로 바꿔야 한다.
+
+PWA: 배포본에서는 서비스 워커(`public/sw.js`)가 등록되어, 한 번 연 뒤에는 오프라인에서도 열리고 "앱 설치"로 독립 창에서 쓸 수 있다. 개발 서버(`npm run dev`)에서는 등록하지 않는다.
 
 | 폴더 | 내용 |
 | --- | --- |
