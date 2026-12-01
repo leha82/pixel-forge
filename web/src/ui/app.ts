@@ -1,7 +1,9 @@
 import { colorToHex, hexToColor, type Color } from '../core/color';
 import { PixelDocument } from '../core/document';
 import { EditRecorder } from '../core/edit';
-import { History } from '../core/history';
+import { History, type PixelChange } from '../core/history';
+import { countOffPalette, nearestColor, paletteToColors, remapImage } from '../core/palette';
+import { ProfileError, defaultProfileData, presetLabel, type CanvasPreset, type Profile, type ProfileData } from '../core/profile';
 import {
   MAX_CANVAS_SIZE,
   MIN_CANVAS_SIZE,
@@ -11,28 +13,17 @@ import {
   resizeDocument,
   type ResizeMode,
 } from '../core/resize';
+import type { ProfileLibrary } from '../storage/profileLibrary';
 import type { Tool, ToolContext } from '../tools/tool';
 import { TOOLS } from '../tools/tools';
 import { CanvasView, GRID_MIN_ZOOM, ZOOM_STEPS, fitZoomIndex } from './canvasView';
 import { ICONS } from './icons';
 import { LayerPanel } from './layerPanel';
+import { PalettePanel } from './palettePanel';
+import { ProfileEditor, type EditorTab } from './profileEditor';
+import { ProfileMenu, type ProfileCommand } from './profileMenu';
 
 const INITIAL_SIZE = { width: 16, height: 24 } as const;
-
-interface SizePreset {
-  readonly width: number;
-  readonly height: number;
-  readonly label: string;
-}
-
-/** 캔버스 크기 프리셋. 1-c부터는 현재 작업 프로필의 `canvasPresets`에서 가져온다. */
-const SIZE_PRESETS: readonly SizePreset[] = [
-  { width: 16, height: 24, label: '16×24' },
-  { width: 32, height: 48, label: '32×48' },
-  { width: 64, height: 96, label: '64×96' },
-  { width: 128, height: 192, label: '128×192' },
-  { width: 32, height: 32, label: '32×32 타일' },
-];
 
 const RESIZE_MODES: ReadonlyArray<{ mode: ResizeMode; label: string; hint: string }> = [
   { mode: 'scale', label: '그림 함께 확대', hint: '그림을 정수 배율로 키웁니다. 줄일 때는 잘라냅니다.' },
@@ -43,6 +34,8 @@ const INITIAL_COLOR = '#000000';
 const FIT_MARGIN = 48;
 /** 안내 메시지를 보여 주는 시간(ms) */
 const TOAST_MS = 2500;
+/** 가져올 프로필 JSON 파일의 최대 크기 */
+const MAX_PROFILE_FILE_BYTES = 1024 * 1024;
 
 /** 1-a 범위 밖이라 자리만 두는 도구 */
 const PLACEHOLDER_TOOLS = [
@@ -57,6 +50,21 @@ function query<T extends Element>(root: ParentNode, selector: string): T {
   return el;
 }
 
+/** 텍스트를 파일로 내려받게 한다. */
+function download(fileName: string, text: string, type = 'application/json'): void {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export interface AppOptions {
+  /** false면 브라우저 저장소를 못 써서 프로필이 새로고침하면 사라진다. */
+  persistent: boolean;
+}
+
 function isTypingTarget(target: EventTarget | null): boolean {
   return (
     target instanceof HTMLElement &&
@@ -69,6 +77,12 @@ export class App {
   private readonly history = new History();
   private readonly view: CanvasView;
   private readonly layerPanel: LayerPanel;
+  private readonly palettePanel: PalettePanel;
+  private readonly profileMenu: ProfileMenu;
+  private readonly profileEditor: ProfileEditor;
+  private readonly library: ProfileLibrary;
+  /** 현재 프로필 팔레트의 색 */
+  private paletteColors: Color[] = [];
   private readonly root: HTMLElement;
   private color: Color = hexToColor(INITIAL_COLOR);
   private activeTool: Tool = TOOLS[0]!;
@@ -82,7 +96,7 @@ export class App {
   private resizeMode: ResizeMode = 'scale';
 
   private readonly toolButtons = new Map<Tool, HTMLButtonElement>();
-  private readonly presetButtons = new Map<SizePreset, HTMLButtonElement>();
+  private readonly presetButtons = new Map<CanvasPreset, HTMLButtonElement>();
   private readonly modeButtons = new Map<ResizeMode, HTMLButtonElement>();
   private readonly els: {
     viewport: HTMLElement;
@@ -94,7 +108,9 @@ export class App {
     undo: HTMLButtonElement;
     redo: HTMLButtonElement;
     colorInput: HTMLInputElement;
+    colorWell: HTMLElement;
     colorHex: HTMLElement;
+    profileFile: HTMLInputElement;
     resolution: HTMLElement;
     sizeForm: HTMLFormElement;
     sizeWidth: HTMLInputElement;
@@ -102,8 +118,9 @@ export class App {
     toast: HTMLElement;
   };
 
-  constructor(root: HTMLElement) {
+  constructor(root: HTMLElement, library: ProfileLibrary, options: AppOptions) {
     this.root = root;
+    this.library = library;
     root.innerHTML = this.template();
     this.els = {
       viewport: query(root, '.viewport'),
@@ -115,7 +132,9 @@ export class App {
       undo: query(root, '[data-action="undo"]'),
       redo: query(root, '[data-action="redo"]'),
       colorInput: query(root, '[data-color-input]'),
+      colorWell: query(root, '.color-well'),
       colorHex: query(root, '[data-color-hex]'),
+      profileFile: query(root, '[data-profile-file]'),
       resolution: query(root, '[data-resolution]'),
       sizeForm: query(root, '[data-size-form]'),
       sizeWidth: query(root, '[data-size-width]'),
@@ -169,9 +188,27 @@ export class App {
       move: (id, delta) => this.changeLayers(() => this.doc.moveLayer(id, delta)),
     });
 
+    this.palettePanel = new PalettePanel(query(root, '[data-palette-panel]'), {
+      pick: (color) => this.setColor(color),
+      addCurrent: () => this.addCurrentColorToPalette(),
+      edit: () => this.openEditor('edit', 'palette'),
+    });
+    this.profileMenu = new ProfileMenu(query(root, '[data-profile-menu]'), {
+      select: (id) =>
+        this.task(async () => {
+          if (await this.library.setCurrent(id)) {
+            this.applyProfile(true);
+            this.showToast(`작업 프로필을 "${this.library.current.name}"(으)로 바꿨습니다.`);
+          }
+        }),
+      command: (command) => this.runProfileCommand(command),
+    });
+    this.profileEditor = new ProfileEditor(root, { save: (data, mode) => this.saveProfile(data, mode) });
+
     this.buildToolbar();
     this.buildSizeBar();
     this.bindControls();
+    this.applyProfile(false);
     this.setColor(this.color);
     this.selectTool(this.activeTool);
     this.setResizeMode(this.resizeMode);
@@ -182,6 +219,10 @@ export class App {
     // 레이아웃이 잡힌 뒤 화면에 맞는 배율로 시작한다.
     this.shownSize = { width: this.doc.width, height: this.doc.height };
     requestAnimationFrame(() => this.fitZoom());
+
+    if (!options.persistent) {
+      this.showToast('이 브라우저에서는 저장소를 쓸 수 없어, 프로필이 새로고침하면 사라집니다.');
+    }
   }
 
   private readonly toolContext: ToolContext = this.createToolContext();
@@ -213,6 +254,7 @@ export class App {
           <span class="logo">pixel-forge</span>
           <span class="path">새 작품</span>
           <span class="resolution mono" data-resolution>${width} × ${height}</span>
+          <div data-profile-menu></div>
         </div>
         <div class="topbar-right">
           <span class="chip"><span class="dot dot-idle"></span>저장 · 준비 중</span>
@@ -227,8 +269,8 @@ export class App {
           <div class="tool-group" data-tools></div>
           <hr class="tool-divider" />
           <div class="tool-group" data-placeholder-tools></div>
-          <label class="color-well" title="현재 색 (임시 색 선택기, 1-c에서 팔레트로 바뀜)">
-            <input type="color" data-color-input aria-label="현재 색" />
+          <label class="color-well">
+            <input type="color" data-color-input aria-label="현재 색 (자유 색 선택)" />
           </label>
           <span class="color-hex mono" data-color-hex></span>
         </nav>
@@ -280,12 +322,13 @@ export class App {
 
         <aside class="side">
           <div class="tabs" role="tablist" aria-label="오른쪽 패널">
-            <button type="button" role="tab" class="tab" aria-selected="false" disabled>레이어</button>
-            <button type="button" role="tab" class="tab" aria-selected="false" disabled>팔레트</button>
-            <button type="button" role="tab" class="tab" aria-selected="false" disabled>AI 스튜디오</button>
+            <button type="button" role="tab" class="tab" aria-selected="false" disabled title="레이어는 아래 패널에 있습니다">레이어</button>
+            <button type="button" role="tab" class="tab" id="side-tab-palette" aria-selected="true" aria-controls="side-palette">팔레트</button>
+            <button type="button" role="tab" class="tab" aria-selected="false" disabled title="준비 중">AI 스튜디오</button>
           </div>
-          <p class="muted side-empty">준비 중</p>
+          <section class="side-panel" id="side-palette" role="tabpanel" aria-labelledby="side-tab-palette" data-palette-panel></section>
         </aside>
+        <input type="file" accept=".json,application/json" hidden data-profile-file />
       </div>
     `;
   }
@@ -320,18 +363,6 @@ export class App {
   }
 
   private buildSizeBar(): void {
-    const presets = query<HTMLElement>(this.root, '[data-presets]');
-    for (const preset of SIZE_PRESETS) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'chip-btn mono';
-      button.textContent = preset.label;
-      button.title = `${preset.width} × ${preset.height}`;
-      button.addEventListener('click', () => this.resizeCanvas(preset.width, preset.height));
-      presets.append(button);
-      this.presetButtons.set(preset, button);
-    }
-
     const modes = query<HTMLElement>(this.root, '[data-resize-modes]');
     for (const { mode, label, hint } of RESIZE_MODES) {
       const button = document.createElement('button');
@@ -369,6 +400,31 @@ export class App {
     });
   }
 
+  /** 현재 프로필의 크기 프리셋으로 버튼을 다시 만든다. */
+  private renderPresets(): void {
+    const container = query<HTMLElement>(this.root, '[data-presets]');
+    this.presetButtons.clear();
+    const presets = this.library.current.canvasPresets;
+    container.replaceChildren(
+      ...presets.map((preset) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'chip-btn mono';
+        button.textContent = presetLabel(preset);
+        button.title = `${preset.width} × ${preset.height}`;
+        button.addEventListener('click', () => this.resizeCanvas(preset.width, preset.height));
+        this.presetButtons.set(preset, button);
+        return button;
+      }),
+    );
+    if (presets.length === 0) {
+      const note = document.createElement('span');
+      note.className = 'muted';
+      note.textContent = '프리셋 없음';
+      container.append(note);
+    }
+  }
+
   private bindControls(): void {
     this.els.zoomOut.addEventListener('click', () => this.setZoomIndex(this.zoomIndex - 1));
     this.els.zoomIn.addEventListener('click', () => this.setZoomIndex(this.zoomIndex + 1));
@@ -376,8 +432,15 @@ export class App {
     this.els.redo.addEventListener('click', () => this.redo());
     this.els.colorInput.addEventListener('input', () => this.setColor(hexToColor(this.els.colorInput.value)));
 
+    this.els.profileFile.addEventListener('change', () => {
+      const file = this.els.profileFile.files?.[0];
+      this.els.profileFile.value = '';
+      if (file) this.importProfile(file);
+    });
+
     window.addEventListener('keydown', (e) => {
-      if (isTypingTarget(e.target)) return;
+      if (isTypingTarget(e.target) || this.profileEditor.isOpen) return;
+      if (e.target instanceof HTMLElement && e.target.closest('[role="menu"]')) return;
       const key = e.key.toLowerCase();
       const mod = e.ctrlKey || e.metaKey;
 
@@ -414,11 +477,152 @@ export class App {
     this.view.element.dataset.tool = tool.id;
   }
 
+  /** 팔레트 고정이 켜져 있으면 가장 가까운 팔레트 색으로 바꿔서 고른다. */
   private setColor(color: Color): void {
-    this.color = color;
-    const hex = colorToHex(color);
+    this.color = this.locked ? nearestColor(color, this.paletteColors) : color;
+    const hex = colorToHex(this.color);
     this.els.colorInput.value = hex;
     this.els.colorHex.textContent = hex.toUpperCase();
+    this.palettePanel.render(this.library.current, this.color);
+  }
+
+  private get locked(): boolean {
+    return this.library.current.palette.locked && this.paletteColors.length > 0;
+  }
+
+  // ── 작업 프로필 ──
+
+  /**
+   * 현재 프로필을 화면에 반영한다(팔레트, 크기 프리셋, 프로필 칩).
+   * `offerRemap`이면 팔레트 고정일 때 팔레트 밖 색이 있는지 확인하고 바꿀지 묻는다.
+   */
+  private applyProfile(offerRemap: boolean): void {
+    const profile = this.library.current;
+    this.paletteColors = paletteToColors(profile.palette.colors);
+    this.renderPresets();
+    this.updateSizeControls();
+    this.profileMenu.render(this.library.profiles, profile, this.library.canRemove);
+
+    const locked = this.locked;
+    this.els.colorInput.disabled = locked;
+    this.els.colorWell.classList.toggle('is-locked', locked);
+    this.els.colorWell.title = locked ? '팔레트 고정 중 · 오른쪽 팔레트에서 색을 고르세요' : '현재 색 (누르면 자유 색 선택)';
+    this.setColor(this.color);
+
+    // 편집 창이 닫힌 뒤에 묻는다.
+    if (offerRemap && locked) window.setTimeout(() => this.offerRemap(), 0);
+  }
+
+  /** 팔레트 밖 색이 칠해져 있으면 가장 가까운 팔레트 색으로 바꿀지 묻는다(모든 레이어, 실행 취소 한 번). */
+  private offerRemap(): void {
+    if (!this.locked || this.stroking) return;
+    const images = this.doc.layers.map((l) => l.image);
+    const off = countOffPalette(images, this.paletteColors);
+    if (off === 0) return;
+    const ok = window.confirm(
+      `그림에 팔레트에 없는 색의 픽셀이 ${off}개 있습니다.\n가장 가까운 팔레트 색으로 바꿀까요? (Ctrl+Z로 되돌릴 수 있습니다)`,
+    );
+    if (!ok) return;
+    const changes: PixelChange[] = [];
+    for (const image of images) {
+      const edit = remapImage(image, this.paletteColors);
+      if (edit) changes.push({ image, edit });
+    }
+    this.history.pushPixelBatch(changes);
+    this.refresh();
+    this.showToast(`픽셀 ${off}개를 팔레트 색으로 바꿨습니다.`);
+  }
+
+  /** 저장소 작업을 돌리고, 실패하면 안내를 띄운다. */
+  private task(work: () => Promise<void>): void {
+    work().catch((e: unknown) => {
+      // 잘못된 파일 같은 사용자 쪽 문제(ProfileError)는 안내만 하고, 그 밖의 것은 오류로 남긴다.
+      if (e instanceof ProfileError) {
+        this.showToast(e.message);
+        return;
+      }
+      console.error(e);
+      this.showToast('프로필을 저장하지 못했습니다. 브라우저 저장소를 확인해 주세요.');
+    });
+  }
+
+  private runProfileCommand(command: ProfileCommand): void {
+    const current = this.library.current;
+    switch (command) {
+      case 'new':
+        this.openEditor('create');
+        break;
+      case 'edit':
+        this.openEditor('edit');
+        break;
+      case 'import':
+        this.els.profileFile.click();
+        break;
+      case 'export': {
+        const { fileName, json } = this.library.exportJson(current.id);
+        download(fileName, json);
+        this.showToast(`"${fileName}" 파일로 내보냈습니다.`);
+        break;
+      }
+      case 'delete':
+        if (!this.library.canRemove) return;
+        if (!window.confirm(`"${current.name}" 프로필을 삭제할까요? 되돌릴 수 없습니다.\n(필요하면 먼저 JSON 내보내기로 보관해 두세요)`)) return;
+        this.task(async () => {
+          await this.library.remove(current.id);
+          this.applyProfile(true);
+          this.showToast(`"${current.name}" 프로필을 삭제했습니다. 지금 프로필: "${this.library.current.name}"`);
+        });
+        break;
+    }
+  }
+
+  private openEditor(mode: 'create' | 'edit', tab?: EditorTab): void {
+    const data: ProfileData = mode === 'create' ? defaultProfileData('새 프로필') : this.library.current;
+    this.profileEditor.open(data, {
+      mode,
+      tab,
+      suggestColor: colorToHex(this.color),
+      suggestSize: { width: this.doc.width, height: this.doc.height },
+    });
+  }
+
+  /** 편집 창의 `저장`. 실패하면 예외를 던져 창에 오류를 보여 준다. */
+  private async saveProfile(data: ProfileData, mode: 'create' | 'edit'): Promise<void> {
+    let saved: Profile;
+    try {
+      saved = mode === 'create' ? await this.library.create(data) : await this.library.update(this.library.current.id, data);
+    } catch (e) {
+      if (e instanceof ProfileError) throw e;
+      console.error(e);
+      throw new Error('브라우저 저장소에 저장하지 못했습니다.');
+    }
+    this.applyProfile(true);
+    this.showToast(mode === 'create' ? `"${saved.name}" 프로필을 만들었습니다.` : `"${saved.name}" 프로필을 저장했습니다.`);
+  }
+
+  private importProfile(file: File): void {
+    if (file.size > MAX_PROFILE_FILE_BYTES) {
+      this.showToast('파일이 너무 큽니다(1MB까지).');
+      return;
+    }
+    this.task(async () => {
+      const profile = await this.library.importJson(await file.text());
+      this.applyProfile(true);
+      this.showToast(`"${profile.name}" 프로필을 가져왔습니다.`);
+    });
+  }
+
+  private addCurrentColorToPalette(): void {
+    const profile = this.library.current;
+    const hex = colorToHex(this.color);
+    if (profile.palette.colors.some((c) => c.hex === hex)) return;
+    this.task(async () => {
+      await this.library.update(profile.id, {
+        ...profile,
+        palette: { ...profile.palette, colors: [...profile.palette.colors, { hex, name: '' }] },
+      });
+      this.applyProfile(false);
+    });
   }
 
   private setZoomIndex(index: number): void {

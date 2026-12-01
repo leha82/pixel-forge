@@ -4,6 +4,12 @@ import type { PixelImage } from './pixelImage';
 
 export const DEFAULT_HISTORY_LIMIT = 200;
 
+/** 한 그림에서 바뀐 픽셀들 */
+export interface PixelChange {
+  readonly image: PixelImage;
+  readonly edit: PixelEdit;
+}
+
 /** 크기 변경 때 레이어 하나의 그림이 어떻게 바뀌었는지 */
 export interface LayerImageChange {
   readonly layer: Layer;
@@ -13,12 +19,12 @@ export interface LayerImageChange {
 
 /**
  * 실행 취소 한 단위.
- * - `pixels`: 한 그림 안에서 바뀐 픽셀들(획, 채우기)
+ * - `pixels`: 바뀐 픽셀들(획, 채우기, 팔레트로 색 바꾸기는 여러 레이어를 한 번에)
  * - `resize`: 모든 레이어의 그림을 새 크기의 그림으로 갈아 끼움
  * - `layers`: 레이어 추가·삭제·순서 바꾸기
  */
 type HistoryEntry =
-  | { readonly kind: 'pixels'; readonly image: PixelImage; readonly edit: PixelEdit }
+  | { readonly kind: 'pixels'; readonly changes: readonly PixelChange[] }
   | { readonly kind: 'resize'; readonly changes: readonly LayerImageChange[] }
   | { readonly kind: 'layers'; readonly before: LayerState; readonly after: LayerState };
 
@@ -45,7 +51,12 @@ export class History {
 
   /** `image`에 이미 적용된 픽셀 편집을 기록한다. */
   pushPixels(image: PixelImage, edit: PixelEdit): void {
-    this.push({ kind: 'pixels', image, edit });
+    this.push({ kind: 'pixels', changes: [{ image, edit }] });
+  }
+
+  /** 여러 그림의 픽셀 편집을 실행 취소 한 번으로 묶는다. 비어 있으면 기록하지 않는다. */
+  pushPixelBatch(changes: readonly PixelChange[]): void {
+    if (changes.length > 0) this.push({ kind: 'pixels', changes });
   }
 
   /** 이미 적용된 크기 변경을 기록한다. */
@@ -85,7 +96,7 @@ function apply(doc: PixelDocument, entry: HistoryEntry, direction: 'undo' | 'red
   const undo = direction === 'undo';
   switch (entry.kind) {
     case 'pixels':
-      applyEdit(entry.image, entry.edit, direction);
+      for (const change of entry.changes) applyEdit(change.image, change.edit, direction);
       break;
     case 'resize':
       for (const change of entry.changes) change.layer.image = undo ? change.before : change.after;
