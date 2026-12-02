@@ -11,8 +11,11 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 
 KINDS = ("character", "object", "scene")
 
@@ -50,7 +53,33 @@ SYSTEM_TEMPLATE = """너는 도트 그림용 이미지 생성 프롬프트를 �
 [프로필 설정]
 {profile_worldbook}
 
-[모드] {mode}"""
+[모드] {mode}{glossary}"""
+
+GLOSSARY_FILE = Path(__file__).resolve().parents[2] / "shared" / "prompt-glossary.json"
+
+
+@lru_cache(maxsize=1)
+def _glossary() -> dict[str, dict[str, str]]:
+    try:
+        data = json.loads(GLOSSARY_FILE.read_text(encoding="utf-8"))
+        return {k: v for k, v in data.items() if isinstance(v, dict)}
+    except (OSError, ValueError) as e:
+        print(f"[prompting] 용어 풀이를 읽지 못했습니다: {e}")
+        return {}
+
+
+def glossary_terms(user_prompt: str, kind: str = "character") -> list[tuple[str, str]]:
+    """요청을 쉼표로 나눈 조각 가운데 옵션 버튼 문구인 것과 그 영어 표현 (같은 대상 + 그림체만)."""
+    table = {**_glossary().get(kind, {}), **_glossary().get("style", {})}
+    parts = [p.strip() for p in re.split(r"[,，]", user_prompt) if p.strip()]
+    return [(p, table[p]) for p in dict.fromkeys(parts) if p in table]
+
+
+def _glossary_section(terms: list[tuple[str, str]]) -> str:
+    if not terms:
+        return ""
+    lines = "\n".join(f"- {ko} → {en}" for ko, en in terms)
+    return f"\n\n[용어 풀이] 요청의 이 말은 반드시 오른쪽 영어 표현 그대로 쓴다.\n{lines}"
 
 USER_TEMPLATE = "[요청] {user_prompt}"
 
@@ -82,7 +111,7 @@ def affixes(rules: PromptRules, width: int, height: int, kind: str = "character"
     return prefix, suffix
 
 
-def system_prompt(rules: PromptRules, width: int, height: int, kind: str = "character") -> str:
+def system_prompt(rules: PromptRules, width: int, height: int, kind: str = "character", terms: list[tuple[str, str]] | None = None) -> str:
     prefix, suffix = affixes(rules, width, height, kind)
     return SYSTEM_TEMPLATE.format(
         prompt_prefix=prefix,
@@ -90,13 +119,17 @@ def system_prompt(rules: PromptRules, width: int, height: int, kind: str = "char
         subject_rule=SUBJECT_RULES.get(kind, SUBJECT_RULES["character"]),
         profile_worldbook=rules.worldbook or "(없음)",
         mode=f"텍스트 생성 · {KIND_LABELS.get(kind, '인물')}",
+        glossary=_glossary_section(terms or []),
     )
 
 
 def direct_prompt(user_prompt: str, rules: PromptRules, width: int, height: int, kind: str = "character") -> str:
     """보강을 끈 경우: 요청 그대로 앞·뒤 문구 사이에 넣는다."""
     prefix, suffix = affixes(rules, width, height, kind)
-    return finalize(f"{prefix}, {user_prompt.strip()}, {suffix}", kind)
+    terms = dict(glossary_terms(user_prompt, kind))
+    # 옵션 버튼 문구는 영어 표현으로 바꿔 넣는다(모델은 한국어 용어를 잘 모른다).
+    body = ", ".join(terms.get(p.strip(), p.strip()) for p in re.split(r"[,，]", user_prompt) if p.strip())
+    return finalize(f"{prefix}, {body}, {suffix}", kind, list(terms.items()))
 
 
 def _dedupe(line: str) -> str:
@@ -109,7 +142,20 @@ def _dedupe(line: str) -> str:
     return ", ".join(parts)
 
 
-def finalize(text: str, kind: str = "character") -> str:
+def _apply_terms(line: str, terms: list[tuple[str, str]]) -> str:
+    """뜻이 반대인 문구를 먼저 빼고, 옵션 버튼의 영어 표현이 빠졌으면 붙인다."""
+    chosen = {ko for ko, _ in terms}
+    if "외곽선 없이" in chosen:
+        line = re.sub(r",?\s*\b(thick |bold )?dark outlines?\b", "", line, flags=re.I)
+    if chosen & {"2등신", "3등신"}:
+        line = re.sub(r",?\s*\b(tall (figure|proportions|stature)|realistic proportions)\b", "", line, flags=re.I)
+    for _, en in terms:
+        if en.lower() not in line.lower():
+            line = f"{line}, {en}"
+    return line.strip(" ,")
+
+
+def finalize(text: str, kind: str = "character", terms: list[tuple[str, str]] | None = None) -> str:
     """언어 모델 출력을 한 줄 프롬프트로 다듬는다. 스프라이트면 LoRA 문구와 흰 바탕을 보장한다."""
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)  # 생각 과정이 섞여 나오면 뺀다
     lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
@@ -117,6 +163,7 @@ def finalize(text: str, kind: str = "character") -> str:
     line = re.sub(r"^(prompt|프롬프트)\s*[:：]\s*", "", line, flags=re.I)
     line = line.strip().strip("\"'`“”‘’").strip()
     line = re.sub(r"\s+", " ", line)
+    line = _apply_terms(line, terms or [])
 
     if kind == "scene":
         # 배경 장면: 투명·흰 바탕 문구는 빼고, 도트 그림이라는 것만 보장한다.
@@ -165,8 +212,9 @@ class Expander:
         import torch
 
         self.load()
+        terms = glossary_terms(user_prompt, kind)
         messages = [
-            {"role": "system", "content": system_prompt(rules, width, height, kind)},
+            {"role": "system", "content": system_prompt(rules, width, height, kind, terms)},
             {"role": "user", "content": USER_TEMPLATE.format(user_prompt=user_prompt.strip())},
         ]
         tokenizer, model = self._tokenizer, self._model
@@ -174,7 +222,7 @@ class Expander:
         with torch.inference_mode():
             output = model.generate(**inputs, max_new_tokens=200, do_sample=False, pad_token_id=tokenizer.eos_token_id)
         text = tokenizer.decode(output[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True)
-        result = finalize(text, kind)
+        result = finalize(text, kind, terms)
         # 영어로 바뀌지 않았으면(한글이 남음) 실패로 보고 보강 없이 간다.
         if has_hangul(result) or len(result) < 20:
             raise ValueError(f"보강 결과가 이상합니다: {result!r}")

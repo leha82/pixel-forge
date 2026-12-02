@@ -21,7 +21,7 @@ from worker.pixels import (
     remove_background,
 )
 from worker.pixels import fill_canvas
-from worker.prompting import DEFAULT_PREFIX, PromptRules, direct_prompt, finalize, system_prompt
+from worker.prompting import DEFAULT_PREFIX, PromptRules, direct_prompt, finalize, glossary_terms, system_prompt
 
 BLACK, WHITE, RED = (0, 0, 0), (255, 255, 255), (255, 0, 0)
 
@@ -163,7 +163,7 @@ def test_scene_prompt_has_no_sprite_words_or_white_background():
     assert "white background" not in out and "transparent" not in out and "game asset" not in out
     # 배경은 프로필의 스프라이트용 앞 문구 대신 배경용 기본값
     rules = PromptRules(prefix="chibi pixel art sprite, {W}x{H}")
-    assert direct_prompt("숲", rules, 64, 32, "scene").startswith("pixel art background scene, 64x32, 숲")
+    assert direct_prompt("숲", rules, 64, 32, "scene").startswith("pixel art background scene, 64x32, forest")
     assert "물건 하나만" in system_prompt(PromptRules(), 16, 16, "object")
     assert "장소, 시점" in system_prompt(PromptRules(), 16, 16, "scene")
 
@@ -181,6 +181,27 @@ def test_scene_fill_canvas_crops_to_aspect_and_is_opaque():
     assert tuple(out[8, 0, :3]) == (10, 20, 30)
     whole = clean(img, 16, 16, parse_hex(["#0a141e", "#c80000"]), "scene")
     assert (whole[..., 3] == 255).all()
+
+
+def test_glossary_keeps_preset_meaning():
+    req = "정면, 2등신, 큰 눈, 로브, 마법사, 여성"
+    terms = glossary_terms(req, "character")
+    assert ("2등신", "chibi, super-deformed 2-head-tall proportions, oversized head") in terms
+    assert all(ko != "여성" for ko, _ in terms)  # 버튼 문구가 아닌 말은 언어 모델에 맡긴다
+    # 언어 모델이 2등신을 'tall figure'로 잘못 옮겨도 바로잡는다
+    out = finalize("pixel art sprite, 24x24, front view, tall figure, large eyes, robe, mage", "character", terms)
+    assert "tall figure" not in out
+    assert "chibi, super-deformed 2-head-tall proportions, oversized head" in out
+    assert "front view" in out and out.count("large eyes") == 1
+    assert "체크" not in system_prompt(PromptRules(), 24, 24, "character", terms)
+    assert "2등신 → chibi" in system_prompt(PromptRules(), 24, 24, "character", terms)
+
+
+def test_glossary_by_kind_and_no_outline():
+    assert glossary_terms("눈", "scene") == [("눈", "snowfall")]
+    assert glossary_terms("눈", "character") == []  # 인물의 '큰 눈'과 헷갈리지 않게 대상별로 본다
+    out = direct_prompt("기사, 외곽선 없이", PromptRules(), 16, 24)
+    assert "dark outline" not in out and "no outline" in out and "knight" in out
 
 
 # ── 작업 ──

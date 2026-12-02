@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import glossary from '../../../shared/prompt-glossary.json';
 import { PRESETS, STYLE_PRESETS, SUBJECT_KINDS, hasPhrase, promptParts, togglePhrase } from './promptPresets';
 
 describe('프롬프트 옵션 버튼', () => {
@@ -26,5 +27,13 @@ describe('프롬프트 옵션 버튼', () => {
       expect(new Set(phrases).size).toBe(phrases.length);
       for (const p of phrases) expect(p).not.toMatch(/[,，]/);
     }
+  });
+
+  it('모든 버튼 문구에 워커용 영어 표현이 있다 (shared/prompt-glossary.json)', () => {
+    const table = glossary as unknown as Record<string, Record<string, string>>;
+    for (const { id } of SUBJECT_KINDS) {
+      for (const group of PRESETS[id]) for (const p of group.options) expect(table[id]?.[p], `${id}: ${p}`).toBeTruthy();
+    }
+    for (const p of STYLE_PRESETS.options) expect(table.style?.[p], `style: ${p}`).toBeTruthy();
   });
 });
