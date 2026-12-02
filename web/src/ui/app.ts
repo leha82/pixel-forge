@@ -13,6 +13,8 @@ import {
   resizeDocument,
   type ResizeMode,
 } from '../core/resize';
+import { placeOnCanvas } from '../core/convert';
+import type { PixelImage } from '../core/pixelImage';
 import { DEFAULT_PROJECT_NAME, celId, cleanProjectName } from '../core/project';
 import type { SaveState } from '../storage/autosave';
 import type { ProfileLibrary } from '../storage/profileLibrary';
@@ -23,6 +25,7 @@ import { TOOLS } from '../tools/tools';
 import { AccountMenu, type AccountAvailability } from './accountMenu';
 import { downloadText } from './download';
 import { ExportDialog } from './exportDialog';
+import { ConvertDialog } from './convertDialog';
 import { CanvasView, GRID_MIN_ZOOM, ZOOM_STEPS, fitZoomIndex, type OnionLayer } from './canvasView';
 import { FramePanel } from './framePanel';
 import { ICONS } from './icons';
@@ -89,6 +92,7 @@ export class App {
   private readonly profileMenu: ProfileMenu;
   private readonly profileEditor: ProfileEditor;
   private readonly exportDialog: ExportDialog;
+  private readonly convertDialog: ConvertDialog;
   private readonly projectMenu: ProjectMenu;
   private readonly accountMenu: AccountMenu;
   private readonly env: StorageEnv;
@@ -131,6 +135,7 @@ export class App {
     colorWell: HTMLElement;
     colorHex: HTMLElement;
     profileFile: HTMLInputElement;
+    imageFile: HTMLInputElement;
     resolution: HTMLElement;
     sizeForm: HTMLFormElement;
     sizeWidth: HTMLInputElement;
@@ -158,6 +163,7 @@ export class App {
       colorWell: query(root, '.color-well'),
       colorHex: query(root, '[data-color-hex]'),
       profileFile: query(root, '[data-profile-file]'),
+      imageFile: query(root, '[data-image-file]'),
       resolution: query(root, '[data-resolution]'),
       sizeForm: query(root, '[data-size-form]'),
       sizeWidth: query(root, '[data-size-width]'),
@@ -284,6 +290,11 @@ export class App {
     });
     this.profileEditor = new ProfileEditor(root, { save: (data, mode) => this.saveProfile(data, mode) });
     this.exportDialog = new ExportDialog(root, { done: (message) => this.showToast(message) });
+    this.convertDialog = new ConvertDialog(root, {
+      insert: (image, name) => this.insertImageLayer(image, name),
+      error: (message) => this.showToast(message),
+    });
+    query(root, '[data-action="import-image"]').addEventListener('click', () => this.els.imageFile.click());
     query(root, '[data-action="export"]').addEventListener('click', () => {
       this.stopPlayback();
       this.exportDialog.open(this.doc, this.library.current);
@@ -293,6 +304,7 @@ export class App {
     this.buildSizeBar();
     this.bindControls();
     this.bindSaving();
+    this.bindImageImport();
     this.applyProfile(false);
     this.setColor(this.color);
     this.selectTool(this.activeTool);
@@ -355,6 +367,7 @@ export class App {
         <div class="topbar-right">
           <span class="chip save-chip" role="status" data-save-chip><span class="dot dot-idle" data-save-dot></span><span data-save-text>저장 · 준비 중</span></span>
           <span class="chip"><span class="dot dot-idle"></span>연구실 GPU · 준비 중</span>
+          <button type="button" class="btn" data-action="import-image" title="사진·이미지를 도트로 바꿔 새 레이어로 (끌어다 놓기 · Ctrl+V 붙여넣기도 됨)">이미지 가져오기</button>
           <button type="button" class="btn" data-action="export" title="PNG · 스프라이트 시트 + JSON">내보내기</button>
           <div data-account-menu></div>
         </div>
@@ -422,6 +435,7 @@ export class App {
           <section class="side-panel" id="side-palette" role="tabpanel" aria-labelledby="side-tab-palette" data-palette-panel></section>
         </aside>
         <input type="file" accept=".json,application/json" hidden data-profile-file />
+        <input type="file" accept="image/*" hidden data-image-file />
       </div>
     `;
   }
@@ -532,7 +546,7 @@ export class App {
     });
 
     window.addEventListener('keydown', (e) => {
-      if (isTypingTarget(e.target) || this.profileEditor.isOpen || this.exportDialog.isOpen) return;
+      if (isTypingTarget(e.target) || this.dialogOpen) return;
       if (e.target instanceof HTMLElement && e.target.closest('[role="menu"]')) return;
       const key = e.key.toLowerCase();
       const mod = e.ctrlKey || e.metaKey;
@@ -569,6 +583,76 @@ export class App {
         this.setZoomIndex(this.zoomIndex - 1);
       }
     });
+  }
+
+  private get dialogOpen(): boolean {
+    return this.profileEditor.isOpen || this.exportDialog.isOpen || this.convertDialog.isOpen;
+  }
+
+  // ── 이미지 가져오기 (단순 변환) ──
+
+  /** 파일 고르기 · 끌어다 놓기 · 붙여넣기로 이미지를 받는다. */
+  private bindImageImport(): void {
+    this.els.imageFile.addEventListener('change', () => {
+      const file = this.els.imageFile.files?.[0];
+      this.els.imageFile.value = '';
+      if (file) this.openConvert(file, file.name);
+    });
+    const imageIn = (items: DataTransfer | null): File | null =>
+      [...(items?.files ?? [])].find((f) => f.type.startsWith('image/')) ?? null;
+    window.addEventListener('dragover', (e) => {
+      if (e.dataTransfer?.types.includes('Files')) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+      }
+    });
+    window.addEventListener('drop', (e) => {
+      if (!e.dataTransfer?.types.includes('Files')) return;
+      e.preventDefault();
+      const file = imageIn(e.dataTransfer);
+      if (!file) {
+        this.showToast('이미지 파일(PNG·JPEG·WebP·GIF)만 가져올 수 있습니다.');
+        return;
+      }
+      if (!this.dialogOpen || this.convertDialog.isOpen) this.openConvert(file, file.name);
+    });
+    window.addEventListener('paste', (e) => {
+      if (isTypingTarget(e.target) || (this.dialogOpen && !this.convertDialog.isOpen)) return;
+      const file = imageIn(e.clipboardData);
+      if (!file) return;
+      e.preventDefault();
+      this.openConvert(file, file.name && file.name !== 'image.png' ? file.name : '붙여넣은 이미지');
+    });
+  }
+
+  private openConvert(file: File, name: string): void {
+    if (this.stroking) return;
+    this.stopPlayback();
+    const profile = this.library.current;
+    void this.convertDialog.open(file, name, {
+      canvasWidth: this.doc.width,
+      canvasHeight: this.doc.height,
+      palette: this.paletteColors,
+      paletteName: profile.name,
+      locked: this.locked,
+    });
+  }
+
+  /** 변환 결과를 현재 레이어 위 새 레이어(현재 프레임)에 아래쪽·가운데로 넣는다. 실행 취소 한 번. */
+  private insertImageLayer(image: PixelImage, name: string): void {
+    if (this.stroking) return;
+    if (!this.doc.canAddLayer) {
+      this.showToast('레이어가 가득 찼습니다(32개). 레이어를 지운 뒤 다시 가져와 주세요.');
+      return;
+    }
+    this.stopPlayback();
+    const before = this.doc.snapshot();
+    const layer = this.doc.addLayer()!;
+    this.doc.renameLayer(layer.id, name);
+    this.doc.cel(layer.id, this.doc.activeFrame.id).image = placeOnCanvas(image, this.doc.width, this.doc.height);
+    this.history.pushStructure(before, this.doc.snapshot());
+    this.refresh();
+    this.showToast(`"${this.doc.activeLayer.name}" 레이어로 넣었습니다. Ctrl+Z로 되돌릴 수 있습니다.`);
   }
 
   private selectTool(tool: Tool): void {

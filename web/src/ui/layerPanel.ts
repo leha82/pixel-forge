@@ -77,6 +77,10 @@ export class LayerPanel {
     }
   }
 
+  private find(id: number): Layer | undefined {
+    return this.doc.layers.find((l) => l.id === id);
+  }
+
   private row(layer: Layer, active: boolean): HTMLLIElement {
     let row = this.rows.get(layer.id);
     if (!row) {
@@ -87,7 +91,12 @@ export class LayerPanel {
       const eye = document.createElement('button');
       eye.type = 'button';
       eye.className = 'icon-btn layer-eye';
-      eye.addEventListener('click', () => this.actions.setVisible(layer.id, !layer.visible));
+      // 작품을 열면 레이어 객체가 새로 만들어지므로, 누른 때의 레이어를 ID로 찾는다.
+      const id = layer.id;
+      eye.addEventListener('click', () => {
+        const current = this.find(id);
+        if (current) this.actions.setVisible(id, !current.visible);
+      });
 
       const thumb = document.createElement('canvas');
       thumb.className = 'layer-thumb';
@@ -98,11 +107,15 @@ export class LayerPanel {
       name.className = 'layer-name';
       name.title = '두 번 클릭하거나 F2를 눌러 이름 바꾸기';
       name.addEventListener('click', () => this.actions.select(layer.id));
-      name.addEventListener('dblclick', () => this.startRename(li, layer));
+      name.addEventListener('dblclick', () => {
+        const current = this.find(id);
+        if (current) this.startRename(li, current);
+      });
       name.addEventListener('keydown', (e) => {
         if (e.key === 'F2') {
           e.preventDefault();
-          this.startRename(li, layer);
+          const current = this.find(id);
+          if (current) this.startRename(li, current);
         }
       });
 

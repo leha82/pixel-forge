@@ -1262,3 +1262,79 @@ select.text-input {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ── 이미지 가져오기 (단순 변환, 2단계) ── */
+.convert-dialog {
+  width: min(760px, calc(100vw - 32px));
+}
+
+.convert-panel {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.convert-previews {
+  display: grid;
+  gap: 8px;
+}
+
+.convert-previews figure {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+
+.convert-box {
+  display: grid;
+  place-items: center;
+  width: 280px;
+  height: 280px;
+  overflow: hidden;
+  background: var(--bg-deepest);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+}
+
+.convert-box img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.convert-box canvas {
+  image-rendering: pixelated;
+}
+
+.convert-box.checker {
+  background-color: #2a2e36;
+  background-image:
+    linear-gradient(45deg, #343943 25%, transparent 25%, transparent 75%, #343943 75%),
+    linear-gradient(45deg, #343943 25%, transparent 25%, transparent 75%, #343943 75%);
+  background-position: 0 0, 8px 8px;
+  background-size: 16px 16px;
+}
+
+.convert-options {
+  display: grid;
+  gap: 14px;
+}
+
+.convert-options input[type='range'] {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+@media (max-width: 720px) {
+  .convert-panel {
+    grid-template-columns: 1fr;
+  }
+  .convert-previews {
+    grid-template-columns: 1fr 1fr;
+  }
+  .convert-box {
+    width: 100%;
+    height: 200px;
+  }
+}

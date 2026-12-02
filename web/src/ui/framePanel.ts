@@ -152,11 +152,11 @@ export class FramePanel {
       name.className = 'frame-name';
       button.append(thumb, name);
       button.addEventListener('click', () => this.actions.select(frame.id));
-      button.addEventListener('dblclick', () => this.startRename(frame));
+      button.addEventListener('dblclick', () => this.startRename(frame.id));
       button.addEventListener('keydown', (e) => {
         if (e.key === 'F2') {
           e.preventDefault();
-          this.startRename(frame);
+          this.startRename(frame.id);
         }
       });
       li.append(button);
@@ -187,7 +187,10 @@ export class FramePanel {
     canvas.getContext('2d')?.putImageData(new ImageData(image.data, image.width, image.height), 0, 0);
   }
 
-  private startRename(frame: Frame): void {
+  /** 작품을 열면 프레임 객체가 새로 만들어지므로 ID로 지금 프레임을 찾는다. */
+  private startRename(id: number): void {
+    const frame = this.doc.frames.find((f) => f.id === id);
+    if (!frame) return;
     const cell = this.cells.get(frame.id);
     if (!cell || this.editingId !== null) return;
     const { li, button, thumb } = cell;

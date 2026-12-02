@@ -18,7 +18,7 @@ PWA: 배포본에서는 서비스 워커(`public/sw.js`)가 등록되어, 한 �
 
 | 폴더 | 내용 |
 | --- | --- |
-| `src/core/` | 그림 데이터, 레이어 × 프레임 문서, 실행 취소 기록, 선·채우기·크기 변경, 프로필·팔레트, 시트·zip 내보내기, PNG 인코더·디코더, 작품 저장 형식 (DOM 없음, 테스트 대상) |
+| `src/core/` | 그림 데이터, 레이어 × 프레임 문서, 실행 취소 기록, 선·채우기·크기 변경, 프로필·팔레트, 시트·zip 내보내기, PNG 인코더·디코더, 작품 저장 형식, 이미지 → 도트 단순 변환(`convert.ts`) (DOM 없음, 테스트 대상) |
 | `src/tools/` | 펜 · 지우개 · 채우기 · 스포이트 |
 | `src/storage/` | 저장: 브라우저 IndexedDB(`db.ts` `localProjects.ts` `indexedDbBackend.ts`), Firebase 로그인·Firestore(`cloud.ts`, 따로 불러옴), 자동 저장(`autosave.ts` `session.ts`), 로그인 전후 작업 공간(`workspace.ts`) |
 | `src/ui/` | 화면 배치, 캔버스 표시, 아이콘 |
