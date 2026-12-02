@@ -7,6 +7,8 @@ export class PixelImage {
   /** ImageData와 같은 RGBA 바이트 배열 */
   readonly data: Uint8ClampedArray<ArrayBuffer>;
   private readonly pixels: Uint32Array<ArrayBuffer>;
+  /** 픽셀을 바꿀 때마다 1씩 는다. 자동 저장이 바뀐 그림만 골라 올리는 데 쓴다. */
+  private changes = 0;
 
   constructor(width: number, height: number) {
     if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) {
@@ -37,6 +39,12 @@ export class PixelImage {
 
   setAt(index: number, color: Color): void {
     this.pixels[index] = color;
+    this.changes++;
+  }
+
+  /** 지금까지 픽셀을 바꾼 횟수 (`data`를 직접 고친 것은 세지 않는다) */
+  get version(): number {
+    return this.changes;
   }
 
   /** 같은 크기·같은 픽셀의 새 그림 */

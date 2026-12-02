@@ -1,0 +1,15 @@
+rules_version = '2';
+
+// pixel-forge Firestore 보안 규칙
+// - 로그인한 사용자는 자기 uid 아래(users/{uid}/...) 문서만 읽고 쓸 수 있다.
+//   프로필·작품·그림 문서가 모두 여기에 있다.
+// - 그 밖의 경로는 모두 막는다(작업 큐 jobs/는 3단계에서 규칙을 더한다).
+//
+// 적용: Firebase 콘솔 → Firestore Database → 규칙 탭에 이 파일 내용을 붙여 넣고 "게시".
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{uid}/{document=**} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+  }
+}

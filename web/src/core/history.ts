@@ -52,6 +52,12 @@ export class History {
     this.limit = limit;
   }
 
+  /** 모두 비운다 (다른 작품을 열 때) */
+  clear(): void {
+    this.undoStack.length = 0;
+    this.redoStack.length = 0;
+  }
+
   get canUndo(): boolean {
     return this.undoStack.length > 0;
   }

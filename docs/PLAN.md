@@ -165,7 +165,8 @@ GPU 서버는 Firestore의 작업 문서를 구독하는 Python 워커 하나로
 
 **이미지 문서** (Cloud Storage 대신. 무료 요금제는 Storage를 쓸 수 없다)
 
-- `users/{uid}/projects/{projectId}/cels/{celId}`: 편집 중인 작품의 그림. 레이어 × 프레임마다 PNG 하나(도트라 보통 1KB 안팎).
+- `users/{uid}/projects/{projectId}/cels/{layerId}_{frameId}`: 편집 중인 작품의 그림. 레이어 × 프레임마다 PNG 하나(도트라 보통 1KB 안팎), 필드 `layerId` `frameId` `png`(바이트). 칠한 픽셀이 없는 그림은 저장하지 않는다.
+- 작품 정보 문서(`users/{uid}/projects/{projectId}`) 필드: `schemaVersion` `name` `profileId` `width` `height` `fps` `layers`(id·name·visible, 아래에서 위) `frames`(id·animation, 재생 순서) `nextLayerId` `nextFrameId` `createdAt` `updatedAt`(밀리초). 지운 레이어·프레임의 ID는 다시 쓰지 않는다.
 - `users/{uid}/images/{imageId}`: 사진·레퍼런스·마스크·AI 결과. `kind`(ref · upload · mask · ai), 크기, PNG/JPEG 바이트. 사진·레퍼런스는 브라우저에서 긴 변 768px 이하로 줄여 1MiB 안에 넣는다.
 - Firestore 문서 하나는 1MiB까지라, 큰 데이터는 이렇게 나눠 담는다.
 

@@ -1149,3 +1149,116 @@ select.text-input {
   image-rendering: pixelated;
   background: repeating-conic-gradient(#262a32 0 25%, #2e333c 0 50%) 0 0 / 16px 16px;
 }
+
+/* ── 작품 메뉴 · 저장 상태 · 계정 (1-f) ── */
+.project-chip {
+  max-width: 220px;
+  background: transparent;
+}
+
+.project-list-menu {
+  min-width: 280px;
+}
+
+.project-item {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 44px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.project-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.project-item-info {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.menu-note {
+  padding: 8px 10px;
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: normal;
+}
+
+.menu-right {
+  right: 0;
+  left: auto;
+}
+
+.save-chip {
+  max-width: 260px;
+  white-space: nowrap;
+}
+
+.save-chip > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dot {
+  flex: none;
+}
+
+.dot-busy {
+  background: var(--accent);
+}
+
+.dot-warn {
+  background: #e0a040;
+}
+
+.dot-error {
+  background: #e06c6c;
+}
+
+.account-menu {
+  position: relative;
+}
+
+.avatar-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.avatar-button img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.avatar-button:not(.is-signed-in) {
+  width: auto;
+  padding: 0 14px;
+  border-radius: var(--radius-btn);
+  font-weight: 400;
+}
+
+.avatar-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.avatar-button[aria-expanded='true'] {
+  border-color: var(--accent);
+}
+
+.account-label {
+  max-width: 280px;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

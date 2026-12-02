@@ -40,7 +40,12 @@ docs/         기획·UI·프롬프트 문서
 
 - `web/` 구성(1-a에서 결정): Vite + TypeScript(strict), UI 프레임워크 없음, 테스트는 Vitest. `web/`에서 `npm run dev`(개발 서버), `npm test`(테스트), `npm run build`(타입 검사 + 빌드). `base`는 GitHub Pages 경로 `/pixel-forge/`.
 - 작업 프로필(1-c에서 결정): 처음 열면 "기본" 프로필을 만든다(팔레트 DawnBringer 32색, 고정 꺼짐, 크기 프리셋 16×24·32×48·64×96·128×192·32×32 타일). 내보내기 파일 이름은 `이름.pixelforge-profile.json`(내용은 JSON, id·시각은 빼고 내보냄). 1-c에서는 브라우저 IndexedDB에만 저장하고, 1-f에서 Firestore로 옮긴다. 저장소 접근은 `storage/`의 `ProfileBackend`로 감싼다.
-- `web/src` 구조: `core/`(그림 데이터·실행 취소·선·채우기, DOM 없음, 테스트 대상), `tools/`(편집 도구), `ui/`(화면 배치·캔버스 표시), `storage/`(프로필 저장소). 그림 로직은 `core/`에 두고 테스트를 붙인다.
+- `web/src` 구조: `core/`(그림 데이터·실행 취소·선·채우기·PNG·작품 형식, DOM 없음, 테스트 대상), `tools/`(편집 도구), `ui/`(화면 배치·캔버스 표시), `storage/`(IndexedDB·Firestore 저장, 자동 저장). 그림 로직은 `core/`에 두고 테스트를 붙인다.
+- 로그인·저장(1-f에서 결정): Google 로그인(팝업). Firebase SDK는 무거워서 `storage/cloud.ts`로 따로 묶어 편집기가 뜬 뒤 불러온다. 설정값은 `web/src/firebaseConfig.ts`(공개 값), 보안 규칙은 루트 `firestore.rules`(본인 uid 아래만 읽기·쓰기, 콘솔 규칙 탭에 붙여 넣어 게시).
+  - 작품: `users/{uid}/projects/{projectId}`에 이름·프로필 ID·크기·fps·레이어·프레임 구성(+ 다음 레이어·프레임 ID, 지운 ID는 다시 쓰지 않음), 그림은 `.../cels/{layerId}_{frameId}`에 PNG 바이트(`png`). 빈 그림은 저장하지 않는다. PNG는 캔버스를 거치지 않고 직접 만든다(`core/png.ts`, 반투명 색 보존).
+  - 자동 저장: 바뀐 그림만(그림 객체·`PixelImage.version`으로 판단). 브라우저 IndexedDB 사본에 0.4초 뒤, Firestore에 3초 뒤(계속 그려도 15초마다) 묶어 쓴다. 오프라인·한도 초과·권한 오류면 IndexedDB에 "올릴 것"으로 남겼다가 다시 연결되거나 작품을 열 때 올린다. 상단 저장 칩에 상태를 보여 주고, 아직 저장 안 된 변경이 있으면 페이지를 떠날 때 묻는다.
+  - 작품 메뉴(상단 왼쪽 작품 이름): 내 작품 목록·새 작품·이름 바꾸기·삭제. 처음 열면 마지막 작품, 없으면 가장 최근 작품. 새 작품은 현재 프로필의 첫 크기 프리셋. 작품은 하나의 프로필을 쓰고, 프로필을 바꾸면 작품의 프로필도 바뀐다.
+  - 로그인 전에는 IndexedDB에만 저장한다. 로그인하면 그 브라우저에서 만든 작품·프로필을 계정으로 옮긴다(같은 내용의 프로필은 합치고, 손대지 않은 새 작품은 버림). 로그아웃하면 다시 브라우저 저장으로 돌아간다. 프로필은 현재 선택만 기기별(IndexedDB 설정).
 
 ## 아직 정하지 않은 것
 

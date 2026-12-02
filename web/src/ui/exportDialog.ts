@@ -1,6 +1,7 @@
 import type { PixelDocument } from '../core/document';
 import { EXPORT_SCALES, buildSheet, createZip, formatFrameName, safeFileName, scaleImage } from '../core/export';
 import type { PixelImage } from '../core/pixelImage';
+import { encodePng } from '../core/png';
 import type { Profile } from '../core/profile';
 import { downloadBlob } from './download';
 
@@ -15,15 +16,9 @@ const KINDS: ReadonlyArray<{ kind: ExportKind; label: string; hint: string }> = 
 
 const PREVIEW_MAX = { width: 560, height: 220 };
 
-/** 그림을 PNG 파일 내용으로 바꾼다. */
+/** 그림을 PNG 파일로. 캔버스를 거치지 않아 반투명 픽셀의 색도 그대로 남는다. */
 async function toPng(image: PixelImage): Promise<Blob> {
-  const canvas = document.createElement('canvas');
-  canvas.width = image.width;
-  canvas.height = image.height;
-  canvas.getContext('2d')!.putImageData(new ImageData(image.data, image.width, image.height), 0, 0);
-  return new Promise((resolve, reject) =>
-    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('PNG를 만들지 못했습니다.'))), 'image/png'),
-  );
+  return new Blob([await encodePng(image)], { type: 'image/png' });
 }
 
 export interface ExportDialogCallbacks {

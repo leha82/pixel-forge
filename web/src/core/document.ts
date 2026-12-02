@@ -1,5 +1,6 @@
 import { TRANSPARENT, alphaOf, type Color } from './color';
 import { PixelImage } from './pixelImage';
+import type { ProjectStructure } from './project';
 
 export const MAX_LAYERS = 32;
 export const MAX_FRAMES = 64;
@@ -168,9 +169,38 @@ export class PixelDocument {
     return null;
   }
 
+  /** 다음에 쓸 레이어·프레임 ID (저장용) */
+  get idCounters(): { nextLayerId: number; nextFrameId: number } {
+    return { nextLayerId: this.nextLayerId, nextFrameId: this.nextFrameId };
+  }
+
   /** 크기 변경과 그 실행 취소에서만 부른다. */
   setSize(width: number, height: number): void {
     this.size = { width, height };
+  }
+
+  /**
+   * 저장해 둔 작품으로 통째로 바꾼다(작품 열기). `imageOf`가 없는 칸은 빈 그림, 크기가 다른 그림은 무시한다.
+   * 현재 위치는 맨 위 레이어 · 첫 프레임. 실행 취소 기록은 부르는 쪽에서 비운다.
+   */
+  load(structure: ProjectStructure, imageOf: (layerId: number, frameId: number) => PixelImage | undefined): void {
+    const { width, height } = structure;
+    const layers: Layer[] = structure.layers.map((l) => ({ id: l.id, name: l.name, visible: l.visible }));
+    const frames: Frame[] = structure.frames.map((f) => ({ id: f.id, animation: f.animation }));
+    if (layers.length === 0 || frames.length === 0) throw new RangeError('레이어와 프레임은 하나 이상 있어야 합니다.');
+    this.size = { width, height };
+    this.cels.clear();
+    for (const layer of layers) {
+      for (const frame of frames) {
+        const image = imageOf(layer.id, frame.id);
+        const fits = image !== undefined && image.width === width && image.height === height;
+        this.cels.set(celKey(layer.id, frame.id), { image: fits ? image : new PixelImage(width, height) });
+      }
+    }
+    this.nextLayerId = Math.max(structure.nextLayerId, ...layers.map((l) => l.id + 1));
+    this.nextFrameId = Math.max(structure.nextFrameId, ...frames.map((f) => f.id + 1));
+    this.fps = Math.min(Math.max(Math.round(structure.fps), MIN_FPS), MAX_FPS);
+    this.state = { layers, frames, activeLayerId: layers[layers.length - 1]!.id, activeFrameId: frames[0]!.id };
   }
 
   // ── 상태 (실행 취소) ──

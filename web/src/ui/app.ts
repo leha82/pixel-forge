@@ -1,5 +1,5 @@
 import { colorToHex, hexToColor, type Color } from '../core/color';
-import { PixelDocument } from '../core/document';
+import { DEFAULT_ANIMATION, DEFAULT_FPS, PixelDocument } from '../core/document';
 import { EditRecorder } from '../core/edit';
 import { History, type PixelChange, type UndoResult } from '../core/history';
 import { countOffPalette, nearestColor, paletteToColors, remapImage } from '../core/palette';
@@ -13,9 +13,14 @@ import {
   resizeDocument,
   type ResizeMode,
 } from '../core/resize';
+import { DEFAULT_PROJECT_NAME, celId, cleanProjectName } from '../core/project';
+import type { SaveState } from '../storage/autosave';
 import type { ProfileLibrary } from '../storage/profileLibrary';
+import { ProjectSession, type ProjectInfo, type SessionStart } from '../storage/session';
+import type { AdoptResult, LoadedProject, StorageEnv, Workspace } from '../storage/workspace';
 import type { Tool, ToolContext } from '../tools/tool';
 import { TOOLS } from '../tools/tools';
+import { AccountMenu, type AccountAvailability } from './accountMenu';
 import { downloadText } from './download';
 import { ExportDialog } from './exportDialog';
 import { CanvasView, GRID_MIN_ZOOM, ZOOM_STEPS, fitZoomIndex, type OnionLayer } from './canvasView';
@@ -25,6 +30,7 @@ import { LayerPanel } from './layerPanel';
 import { PalettePanel } from './palettePanel';
 import { ProfileEditor, type EditorTab } from './profileEditor';
 import { ProfileMenu, type ProfileCommand } from './profileMenu';
+import { ProjectMenu, type ProjectCommand } from './projectMenu';
 
 const INITIAL_SIZE = { width: 16, height: 24 } as const;
 
@@ -56,9 +62,10 @@ function query<T extends Element>(root: ParentNode, selector: string): T {
   return el;
 }
 
-export interface AppOptions {
-  /** false면 브라우저 저장소를 못 써서 프로필이 새로고침하면 사라진다. */
-  persistent: boolean;
+/** 계정 버튼이 부르는 것 (main.ts가 Firebase를 붙인다) */
+export interface AccountActions {
+  signIn(): void;
+  signOut(): void;
 }
 
 /** 글자를 입력하는 칸이면 단축키를 쓰지 않는다(체크박스·색 선택 같은 입력은 해당 없음). */
@@ -82,7 +89,18 @@ export class App {
   private readonly profileMenu: ProfileMenu;
   private readonly profileEditor: ProfileEditor;
   private readonly exportDialog: ExportDialog;
-  private readonly library: ProfileLibrary;
+  private readonly projectMenu: ProjectMenu;
+  private readonly accountMenu: AccountMenu;
+  private readonly env: StorageEnv;
+  /** 지금 주인(로그인 전 또는 계정)의 프로필·작품 */
+  private workspace: Workspace;
+  /** 열려 있는 작품과 그 자동 저장 */
+  private session: ProjectSession;
+  private accountAvailability: AccountAvailability = 'loading';
+  /** 작품 열기·로그인 전환 중 (그동안 다른 작품 명령은 받지 않는다) */
+  private busy = false;
+  /** 이번 획에서 픽셀이 실제로 바뀌었는지 */
+  private strokeChanged = false;
   /** 현재 프로필 팔레트의 색 */
   private paletteColors: Color[] = [];
   private readonly root: HTMLElement;
@@ -118,11 +136,14 @@ export class App {
     sizeWidth: HTMLInputElement;
     sizeHeight: HTMLInputElement;
     toast: HTMLElement;
+    saveText: HTMLElement;
+    saveDot: HTMLElement;
   };
 
-  constructor(root: HTMLElement, library: ProfileLibrary, options: AppOptions) {
+  constructor(root: HTMLElement, env: StorageEnv, workspace: Workspace, account: AccountActions) {
     this.root = root;
-    this.library = library;
+    this.env = env;
+    this.workspace = workspace;
     root.innerHTML = this.template();
     this.els = {
       viewport: query(root, '.viewport'),
@@ -142,7 +163,11 @@ export class App {
       sizeWidth: query(root, '[data-size-width]'),
       sizeHeight: query(root, '[data-size-height]'),
       toast: query(root, '[data-toast]'),
+      saveText: query(root, '[data-save-text]'),
+      saveDot: query(root, '[data-save-dot]'),
     };
+    // 시작할 때는 빈 새 작품. main.ts가 곧 마지막 작품을 연다(openStartProject).
+    this.session = this.createSession(this.newProjectInfo(), { kind: 'new' });
 
     const doc = this.doc;
     const source = {
@@ -183,7 +208,8 @@ export class App {
         }
         this.activeTool.pointerUp(this.toolContext);
         this.stroking = false;
-        this.refresh('active');
+        this.refresh('active', this.strokeChanged);
+        this.strokeChanged = false;
       },
       hover: (p) => {
         this.els.cursor.textContent = p ? `x ${p.x} · y ${p.y}` : '';
@@ -199,7 +225,10 @@ export class App {
         if (this.doc.setVisible(id, visible)) this.refresh();
       },
       rename: (id, name) => {
-        if (this.doc.renameLayer(id, name)) this.layerPanel.render();
+        if (this.doc.renameLayer(id, name)) {
+          this.layerPanel.render();
+          this.session.touch();
+        }
       },
       add: () => this.changeStructure(() => this.doc.addLayer() !== null),
       remove: (id) => this.changeStructure(() => this.doc.removeLayer(id)),
@@ -209,7 +238,7 @@ export class App {
     this.framePanel = new FramePanel(query(root, '[data-frame-panel]'), this.doc, {
       select: (id) => this.selectFrame(id),
       rename: (id, animation) => {
-        this.doc.renameAnimation(id, animation);
+        if (this.doc.renameAnimation(id, animation)) this.session.touch();
         this.renderFramePanel('none');
       },
       add: () => this.changeStructure(() => this.doc.addFrame(false) !== null),
@@ -218,7 +247,9 @@ export class App {
       move: (id, delta) => this.changeStructure(() => this.doc.moveFrame(id, delta)),
       togglePlay: () => (this.playback ? this.stopPlayback() : this.startPlayback()),
       setFps: (fps) => {
+        if (this.doc.fps === fps) return;
         this.doc.fps = fps;
+        this.session.touch();
         if (this.playback) this.restartTimer();
       },
       setOnion: (enabled) => {
@@ -242,6 +273,15 @@ export class App {
         }),
       command: (command) => this.runProfileCommand(command),
     });
+    this.projectMenu = new ProjectMenu(query(root, '[data-project-menu]'), {
+      list: () => this.workspace.listProjects(),
+      open: (id) => this.exclusive(() => this.openProject(id)),
+      command: (command) => this.runProjectCommand(command),
+    });
+    this.accountMenu = new AccountMenu(query(root, '[data-account-menu]'), {
+      signIn: () => account.signIn(),
+      signOut: () => account.signOut(),
+    });
     this.profileEditor = new ProfileEditor(root, { save: (data, mode) => this.saveProfile(data, mode) });
     this.exportDialog = new ExportDialog(root, { done: (message) => this.showToast(message) });
     query(root, '[data-action="export"]').addEventListener('click', () => {
@@ -252,6 +292,7 @@ export class App {
     this.buildToolbar();
     this.buildSizeBar();
     this.bindControls();
+    this.bindSaving();
     this.applyProfile(false);
     this.setColor(this.color);
     this.selectTool(this.activeTool);
@@ -260,14 +301,21 @@ export class App {
     this.updateHistoryButtons();
     this.layerPanel.render();
     this.renderFramePanel('all');
+    this.renderProjectName();
+    this.renderAccount();
+    this.renderSaveStatus();
 
     // 레이아웃이 잡힌 뒤 화면에 맞는 배율로 시작한다.
     this.shownSize = { width: this.doc.width, height: this.doc.height };
     requestAnimationFrame(() => this.fitZoom());
 
-    if (!options.persistent) {
-      this.showToast('이 브라우저에서는 저장소를 쓸 수 없어, 프로필이 새로고침하면 사라집니다.');
+    if (!env.persistent) {
+      this.showToast('이 브라우저에서는 저장소를 쓸 수 없어, 로그인하지 않으면 새로고침할 때 작품이 사라집니다.');
     }
+  }
+
+  private get library(): ProfileLibrary {
+    return this.workspace.library;
   }
 
   private readonly toolContext: ToolContext = this.createToolContext();
@@ -286,7 +334,10 @@ export class App {
       beginEdit: () => new EditRecorder(self.doc.activeImage),
       commitEdit: (recorder) => {
         const edit = recorder.finish();
-        if (edit) self.history.pushPixels(recorder.image, edit);
+        if (edit) {
+          self.history.pushPixels(recorder.image, edit);
+          self.strokeChanged = true;
+        }
       },
     };
   }
@@ -297,15 +348,15 @@ export class App {
       <header class="topbar">
         <div class="topbar-left">
           <span class="logo">pixel-forge</span>
-          <span class="path">새 작품</span>
+          <div data-project-menu></div>
           <span class="resolution mono" data-resolution>${width} × ${height}</span>
           <div data-profile-menu></div>
         </div>
         <div class="topbar-right">
-          <span class="chip"><span class="dot dot-idle"></span>저장 · 준비 중</span>
+          <span class="chip save-chip" role="status" data-save-chip><span class="dot dot-idle" data-save-dot></span><span data-save-text>저장 · 준비 중</span></span>
           <span class="chip"><span class="dot dot-idle"></span>연구실 GPU · 준비 중</span>
           <button type="button" class="btn" data-action="export" title="PNG · 스프라이트 시트 + JSON">내보내기</button>
-          <span class="avatar" aria-label="계정 (준비 중)" title="계정 (준비 중)"></span>
+          <div data-account-menu></div>
         </div>
       </header>
 
@@ -550,6 +601,11 @@ export class App {
    */
   private applyProfile(offerRemap: boolean): void {
     const profile = this.library.current;
+    // 작품은 현재 프로필을 쓴다(프로필을 바꾸면 작품의 프로필도 바뀐다).
+    if (this.session.info.profileId !== profile.id) {
+      this.session.info.profileId = profile.id;
+      this.session.touch();
+    }
     this.paletteColors = paletteToColors(profile.palette.colors);
     this.renderPresets();
     this.updateSizeControls();
@@ -595,7 +651,9 @@ export class App {
         return;
       }
       console.error(e);
-      this.showToast('프로필을 저장하지 못했습니다. 브라우저 저장소를 확인해 주세요.');
+      this.showToast(
+        this.workspace.signedIn ? '저장하지 못했습니다. 연결 상태를 확인해 주세요.' : '저장하지 못했습니다. 브라우저 저장소를 확인해 주세요.',
+      );
     });
   }
 
@@ -647,7 +705,9 @@ export class App {
     } catch (e) {
       if (e instanceof ProfileError) throw e;
       console.error(e);
-      throw new Error('브라우저 저장소에 저장하지 못했습니다.');
+      throw new Error(
+        this.workspace.signedIn ? 'Firebase에 저장하지 못했습니다. 연결 상태를 확인해 주세요.' : '브라우저 저장소에 저장하지 못했습니다.',
+      );
     }
     this.applyProfile(true);
     this.showToast(mode === 'create' ? `"${saved.name}" 프로필을 만들었습니다.` : `"${saved.name}" 프로필을 저장했습니다.`);
@@ -813,7 +873,8 @@ export class App {
    * 그림·레이어·프레임이 바뀐 뒤 화면 전체를 맞춘다. 크기가 달라졌으면 배율과 크기 표시도 갱신한다.
    * `thumbs`: 프레임 썸네일을 어디까지 다시 그릴지 (획 하나 뒤에는 현재 프레임만).
    */
-  private refresh(thumbs: 'all' | 'active' = 'all'): void {
+  private refresh(thumbs: 'all' | 'active' = 'all', changed = true): void {
+    if (changed) this.session.touch();
     const { width, height } = this.doc;
     const sizeChanged = width !== this.shownSize.width || height !== this.shownSize.height;
     this.shownSize = { width, height };
@@ -872,8 +933,308 @@ export class App {
     this.refresh();
   }
 
+  // ── 작품 · 자동 저장 · 계정 ──
+
+  private newProjectInfo(): ProjectInfo {
+    const now = Date.now();
+    return { id: crypto.randomUUID(), name: DEFAULT_PROJECT_NAME, profileId: this.library.current.id, createdAt: now, updatedAt: now };
+  }
+
+  private createSession(info: ProjectInfo, start: SessionStart): ProjectSession {
+    return new ProjectSession(this.doc, info, this.workspace, start, () => this.renderSaveStatus());
+  }
+
+  /** 작품 열기·로그인 전환은 차례로 하나씩 한다. 실패하면 안내를 띄운다. */
+  private exclusive(work: () => Promise<void>): Promise<void> {
+    const run = this.queue.then(async () => {
+      this.busy = true;
+      try {
+        await work();
+      } catch (e) {
+        console.error(e);
+        this.showToast(navigator.onLine ? '작품을 불러오거나 저장하지 못했습니다.' : '오프라인이라 할 수 없습니다. 연결된 뒤 다시 해 주세요.');
+      } finally {
+        this.busy = false;
+      }
+    });
+    this.queue = run;
+    return run;
+  }
+
+  private queue: Promise<void> = Promise.resolve();
+
+  /** 처음 열 때(main.ts): 마지막으로 연 작품, 없으면 가장 최근 작품, 그것도 없으면 새 작품 */
+  openStartProject(): Promise<void> {
+    return this.exclusive(() => this.openStart());
+  }
+
+  private async openStart(): Promise<void> {
+    const ws = this.workspace;
+    const lastId = await ws.lastProjectId();
+    let loaded = lastId ? await this.tryLoad(lastId) : null;
+    if (!loaded) {
+      const recent = (await ws.listProjects().catch(() => [])).find((item) => item.meta.id !== lastId);
+      if (recent) loaded = await this.tryLoad(recent.meta.id);
+    }
+    if (loaded) this.applyLoaded(loaded);
+    else this.startNewProject();
+  }
+
+  private async tryLoad(id: string): Promise<LoadedProject | null> {
+    try {
+      return await this.workspace.loadProject(id);
+    } catch (e) {
+      console.warn('작품을 열지 못했습니다.', id, e);
+      return null;
+    }
+  }
+
+  private async openProject(id: string): Promise<void> {
+    await this.session.flush();
+    const loaded = await this.workspace.loadProject(id);
+    if (!loaded) {
+      this.showToast('작품을 찾을 수 없습니다. 다른 기기에서 지웠을 수 있습니다.');
+      return;
+    }
+    this.applyLoaded(loaded);
+    this.showToast(`"${loaded.meta.name}" 작품을 열었습니다.`);
+  }
+
+  private applyLoaded(loaded: LoadedProject): void {
+    const { meta } = loaded;
+    this.stopPlayback(false);
+    this.doc.load(meta, (layerId, frameId) => loaded.images.get(celId(layerId, frameId)));
+    const { id, name, profileId, createdAt, updatedAt } = meta;
+    this.replaceSession({ id, name, profileId, createdAt, updatedAt }, { kind: 'loaded', cloud: loaded.cloud });
+  }
+
+  /** 새 작품: 현재 프로필의 첫 크기 프리셋, 레이어·프레임 하나 */
+  private startNewProject(): void {
+    this.stopPlayback(false);
+    const size = this.library.current.canvasPresets[0] ?? INITIAL_SIZE;
+    this.doc.load(
+      {
+        width: size.width,
+        height: size.height,
+        fps: DEFAULT_FPS,
+        layers: [{ id: 1, name: '레이어 1', visible: true }],
+        frames: [{ id: 1, animation: DEFAULT_ANIMATION }],
+        nextLayerId: 2,
+        nextFrameId: 2,
+      },
+      () => undefined,
+    );
+    this.replaceSession(this.newProjectInfo(), { kind: 'new' });
+  }
+
+  /** 문서를 다른 작품으로 바꾼 뒤: 새 자동 저장, 작품의 프로필로 전환, 화면 전체 갱신 */
+  private replaceSession(info: ProjectInfo, start: SessionStart): void {
+    this.session.dispose();
+    this.history.clear();
+    if (this.library.profiles.some((p) => p.id === info.profileId)) {
+      this.library.setCurrent(info.profileId).catch((e: unknown) => console.warn('현재 프로필을 기억하지 못했습니다.', e));
+    }
+    this.session = this.createSession(info, start);
+    this.applyProfile(false); // 작품의 프로필이 지워졌으면 지금 프로필로 바꿔 저장한다.
+    this.renderProjectName();
+    this.refresh('all', false);
+    this.fitZoom();
+    this.renderSaveStatus();
+    this.workspace.setLastProjectId(info.id).catch((e: unknown) => console.warn('마지막 작품을 기억하지 못했습니다.', e));
+  }
+
+  private runProjectCommand(command: ProjectCommand): void {
+    if (this.busy) {
+      this.showToast('앞의 작업을 처리하는 중입니다. 잠시 뒤에 다시 해 주세요.');
+      return;
+    }
+    this.stopPlayback();
+    switch (command) {
+      case 'new':
+        void this.exclusive(async () => {
+          await this.session.flush();
+          this.startNewProject();
+          this.showToast('새 작품을 만들었습니다. 그리면 자동으로 저장됩니다.');
+        });
+        break;
+      case 'rename': {
+        const input = window.prompt('작품 이름', this.session.info.name);
+        if (input === null) return;
+        const name = cleanProjectName(input);
+        if (name === this.session.info.name) return;
+        this.session.info.name = name;
+        this.session.touch();
+        this.renderProjectName();
+        break;
+      }
+      case 'delete': {
+        const info = this.session.info;
+        const where = this.workspace.signedIn ? '\n(Firebase와 이 브라우저에서 모두 지워집니다)' : '';
+        if (!window.confirm(`"${info.name}" 작품을 삭제할까요? 되돌릴 수 없습니다.${where}`)) return;
+        void this.exclusive(async () => {
+          await this.session.flush();
+          this.session.dispose(); // 지우는 동안 다시 저장하지 않게
+          try {
+            await this.workspace.deleteProject(info.id);
+          } catch (e) {
+            // 지우지 못했으면 그대로 이어서 편집·저장한다.
+            this.session = this.createSession(info, { kind: 'adopted' });
+            this.renderSaveStatus();
+            throw e;
+          }
+          await this.openStart();
+          this.showToast(`"${info.name}" 작품을 삭제했습니다.`);
+        });
+        break;
+      }
+    }
+  }
+
+  /** 로그인·로그아웃 뒤(main.ts): 그 주인의 프로필·작품으로 바꾼다. */
+  switchWorkspace(next: Workspace, adopted: AdoptResult | null): Promise<void> {
+    return this.exclusive(async () => {
+      const current = this.session.info;
+      await this.session.flush();
+      this.session.dispose();
+      this.workspace = next;
+      this.env.settings.set('lastOwner', next.owner).catch((e: unknown) => console.warn(e));
+
+      const moved = adopted ? await next.cache.get(current.id) : null;
+      if (moved) {
+        // 그리던 작품을 계정으로 옮겼으면 그대로 이어서 그린다(실행 취소 기록 유지).
+        const info: ProjectInfo = { ...current, profileId: moved.meta.profileId };
+        if (next.library.profiles.some((p) => p.id === info.profileId)) await next.library.setCurrent(info.profileId);
+        this.session = this.createSession(info, { kind: 'adopted' });
+        this.applyProfile(false);
+        this.renderProjectName();
+        this.renderSaveStatus();
+        await next.setLastProjectId(info.id);
+      } else {
+        await this.openStart();
+      }
+      this.renderAccount();
+      next.pushPending(this.session.info.id).catch((e: unknown) => console.warn('브라우저에 쌓인 변경을 올리지 못했습니다.', e));
+
+      if (!next.user) {
+        this.showToast('로그아웃했습니다. 이제 이 브라우저에만 저장합니다.');
+      } else if (adopted && adopted.projects + adopted.profiles > 0) {
+        this.showToast(`로그인했습니다. 이 브라우저에서 만든 작품 ${adopted.projects}개·프로필 ${adopted.profiles}개를 계정으로 옮겼습니다.`);
+      } else {
+        this.showToast(`${next.user.name || '계정'}(으)로 로그인했습니다. Firebase에 자동 저장합니다.`);
+      }
+    });
+  }
+
+  /** 로그아웃 전에 남은 변경을 올린다. */
+  flushSaves(): Promise<void> {
+    return this.session.flush();
+  }
+
+  get owner(): string {
+    return this.workspace.owner;
+  }
+
+  setAccountAvailability(availability: AccountAvailability): void {
+    this.accountAvailability = availability;
+    this.renderAccount();
+  }
+
+  /** 로그인 실패 등 안내 */
+  notify(message: string): void {
+    this.showToast(message);
+  }
+
+  private renderAccount(): void {
+    this.accountMenu.set(this.workspace.user, this.accountAvailability);
+  }
+
+  private renderProjectName(): void {
+    const { name, id } = this.session.info;
+    this.projectMenu.render(name, id);
+    document.title = `${name} · pixel-forge`;
+  }
+
+  private renderSaveStatus(): void {
+    // 자동 저장은 만들어지는 중에도 상태를 알린다(아직 this.session에 넣기 전). 넣은 뒤 다시 그린다.
+    const session = this.session as ProjectSession | undefined;
+    if (!session) return;
+    const { local, cloud } = session.status;
+    const view = saveStatusView(local, cloud, this.env.persistent);
+    this.els.saveText.textContent = view.text;
+    this.els.saveDot.className = `dot dot-${view.tone}`;
+    this.els.saveText.parentElement!.title = view.hint;
+  }
+
+  private bindSaving(): void {
+    // 아직 저장하지 않은 변경이 있으면 페이지를 떠나기 전에 묻는다.
+    window.addEventListener('beforeunload', (e) => {
+      if (!this.session.unsaved) return;
+      e.preventDefault();
+      e.returnValue = '';
+    });
+    // 탭을 숨기거나 닫을 때는 기다리지 않고 바로 저장해 본다.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') void this.session.flush();
+    });
+    window.addEventListener('online', () => {
+      this.session.retry();
+      this.workspace.pushPending(this.session.info.id).catch((e: unknown) => console.warn(e));
+      this.renderSaveStatus();
+    });
+    window.addEventListener('offline', () => this.renderSaveStatus());
+  }
+
   private updateHistoryButtons(): void {
     this.els.undo.disabled = !this.history.canUndo;
     this.els.redo.disabled = !this.history.canRedo;
+  }
+}
+
+export type SaveTone = 'ok' | 'idle' | 'busy' | 'warn' | 'error';
+
+/** 저장 칩에 보여 줄 문구·색·설명 */
+export function saveStatusView(
+  local: SaveState,
+  cloud: SaveState | null,
+  persistent: boolean,
+): { text: string; tone: SaveTone; hint: string } {
+  if (local.kind === 'error') {
+    return { text: '저장 실패', tone: 'error', hint: `브라우저 저장소에 저장하지 못했습니다: ${local.message}` };
+  }
+  const localBusy = local.kind === 'pending' || local.kind === 'saving';
+  if (!cloud) {
+    if (!persistent) {
+      return { text: '저장 안 됨 · 로그인 필요', tone: 'warn', hint: '이 브라우저는 저장소를 쓸 수 없습니다. 로그인하면 Firebase에 저장됩니다.' };
+    }
+    if (localBusy) return { text: '저장 중…', tone: 'busy', hint: '이 브라우저에 저장하는 중입니다.' };
+    return { text: '이 브라우저에 저장됨', tone: 'idle', hint: '로그인하면 Firebase에 자동 저장되어 다른 PC에서도 열 수 있습니다.' };
+  }
+  const kept = '이 브라우저에는 저장되어 있습니다.';
+  switch (cloud.kind) {
+    case 'saved':
+      return localBusy
+        ? { text: '저장 중…', tone: 'busy', hint: '저장하는 중입니다.' }
+        : { text: 'Firebase 자동 저장됨', tone: 'ok', hint: '모든 변경을 Firebase에 저장했습니다.' };
+    case 'pending':
+    case 'saving':
+      return { text: '저장 중…', tone: 'busy', hint: '바뀐 그림을 몇 초마다 묶어 Firebase에 올립니다.' };
+    case 'slow':
+      return { text: '연결 확인 중', tone: 'warn', hint: `Firebase 응답이 늦습니다. ${kept}` };
+    case 'offline':
+      return { text: '오프라인 · 브라우저에 보관', tone: 'warn', hint: `연결되면 Firebase에 올립니다. ${kept}` };
+    case 'quota':
+      return {
+        text: '무료 한도 초과 · 브라우저에 보관',
+        tone: 'warn',
+        hint: `오늘 Firestore 무료 한도를 넘었습니다. 한도가 다시 채워지면(한국 시간 오후 4~5시) 올립니다. ${kept}`,
+      };
+    case 'denied':
+      return {
+        text: 'Firebase 권한 없음',
+        tone: 'error',
+        hint: `Firestore 보안 규칙에 막혔습니다. 콘솔에 firestore.rules가 게시되었는지 확인해 주세요. ${kept}`,
+      };
+    case 'error':
+      return { text: '저장 실패 · 다시 시도 중', tone: 'error', hint: `${cloud.message} · ${kept}` };
   }
 }
