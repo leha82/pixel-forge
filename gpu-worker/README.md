@@ -53,6 +53,19 @@ python -m venv .venv
 
 설정은 환경 변수로 바꾼다(`worker/config.py`): `PIXELFORGE_DAILY_JOB_LIMIT`, `PIXELFORGE_GENERATE_LONG_SIDE`, `PIXELFORGE_PIXEL_LORA_SCALE` 등.
 
-## 상시 실행 (3단계 확인 뒤)
+## 상시 실행 (작업 스케줄러)
 
-Windows 작업 스케줄러에 "로그온 여부와 상관없이 실행", 트리거 "시작할 때", 동작 `gpu-worker\.venv\Scripts\python.exe -m worker`(시작 위치 `gpu-worker`)로 등록한다. 절전·최대 절전 모드는 끈다.
+**관리자 PowerShell**에서 한 번 실행한다(레포 폴더에서):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File gpu-worker\scripts\install-task.ps1
+```
+
+- 작업 이름 `pixel-forge GPU worker`: 컴퓨터를 켜고 1분 뒤 시작, 로그온하지 않아도 실행(S4U, 암호 저장 없음), 실행 시간 제한 없음.
+- 실행기 `scripts\run-worker.ps1`: 워커가 죽으면 30초 뒤 다시 켜고, 이미 워커가 돌고 있으면 바로 끝낸다(모델이 두 번 올라가지 않게). 로그는 `gpu-worker\logs\worker-날짜.log`(14일 보관, git 무시).
+- 전원에 꽂혀 있을 때 절전·최대 절전을 끈다(모니터 끄기는 그대로).
+- 상태 보기: 작업 스케줄러 → 작업 스케줄러 라이브러리 → `pixel-forge GPU worker`, 또는 웹 상단의 GPU 칩.
+- 워커 코드를 바꾼 뒤에는 다시 시작해야 반영된다: `uninstall-task.ps1`로 멈추고 `install-task.ps1`을 다시 실행(또는 PC 재시작).
+- 지우기: `powershell -ExecutionPolicy Bypass -File gpu-worker\scripts\uninstall-task.ps1` (관리자)
+
+개발 중에 터미널에서 `python -m worker`를 직접 돌릴 때는 예약 작업을 먼저 멈춘다(같은 GPU에 모델이 두 번 올라가면 VRAM이 모자란다).
