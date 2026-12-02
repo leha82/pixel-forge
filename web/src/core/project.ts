@@ -27,6 +27,8 @@ export interface LayerData {
   id: number;
   name: string;
   visible: boolean;
+  /** AI 결과 레이어 (확정 전) */
+  ai?: { jobId: string; candidate: number; targetLayerId: number };
 }
 
 export interface FrameData {
@@ -104,7 +106,12 @@ export function normalizeProjectMeta(raw: unknown): ProjectMeta {
   const layers = raw.layers.map((l, i): LayerData => {
     if (!isRecord(l) || !positiveId(l.id) || layerIds.has(l.id)) throw new ProjectError('레이어 정보가 올바르지 않습니다.');
     layerIds.add(l.id);
-    return { id: l.id, name: cleanText(l.name, MAX_LAYER_NAME_LENGTH, `레이어 ${i + 1}`), visible: l.visible !== false };
+    const layer: LayerData = { id: l.id, name: cleanText(l.name, MAX_LAYER_NAME_LENGTH, `레이어 ${i + 1}`), visible: l.visible !== false };
+    const ai = l.ai;
+    if (isRecord(ai) && typeof ai.jobId === 'string' && positiveId(ai.candidate) && positiveId(ai.targetLayerId)) {
+      layer.ai = { jobId: ai.jobId.slice(0, 100), candidate: ai.candidate, targetLayerId: ai.targetLayerId };
+    }
+    return layer;
   });
 
   if (!Array.isArray(raw.frames) || raw.frames.length < 1 || raw.frames.length > MAX_FRAMES) {
@@ -148,7 +155,7 @@ export function documentStructure(doc: PixelDocument): ProjectStructure {
     width: doc.width,
     height: doc.height,
     fps: doc.fps,
-    layers: doc.layers.map((l) => ({ id: l.id, name: l.name, visible: l.visible })),
+    layers: doc.layers.map((l) => ({ id: l.id, name: l.name, visible: l.visible, ...(l.ai ? { ai: { ...l.ai } } : {}) })),
     frames: doc.frames.map((f) => ({ id: f.id, animation: f.animation })),
     ...doc.idCounters,
   };

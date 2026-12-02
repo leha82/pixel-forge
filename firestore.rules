@@ -2,14 +2,46 @@ rules_version = '2';
 
 // pixel-forge Firestore 보안 규칙
 // - 로그인한 사용자는 자기 uid 아래(users/{uid}/...) 문서만 읽고 쓸 수 있다.
-//   프로필·작품·그림 문서가 모두 여기에 있다.
-// - 그 밖의 경로는 모두 막는다(작업 큐 jobs/는 3단계에서 규칙을 더한다).
+//   프로필·작품·그림·AI 결과 이미지 문서가 모두 여기에 있다.
+// - jobs/: AI 작업 큐. 본인 작업만 만들고(대기 상태로만) 읽고, 아직 대기 중일 때만 취소(삭제)할 수 있다.
+//   상태·결과는 연구실 GPU 워커가 Admin SDK로 적는다(규칙을 거치지 않음).
+// - gpu/status: 워커가 남기는 상태. 로그인한 사용자는 읽기만.
+// - 그 밖의 경로는 모두 막는다.
 //
 // 적용: Firebase 콘솔 → Firestore Database → 규칙 탭에 이 파일 내용을 붙여 넣고 "게시".
 service cloud.firestore {
   match /databases/{database}/documents {
     match /users/{uid}/{document=**} {
       allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+
+    match /jobs/{jobId} {
+      allow read: if request.auth != null && resource.data.uid == request.auth.uid;
+      allow delete: if request.auth != null
+        && resource.data.uid == request.auth.uid
+        && resource.data.status == 'queued';
+      allow create: if request.auth != null && validNewJob(request.resource.data);
+    }
+
+    match /gpu/{doc} {
+      allow read: if request.auth != null;
+    }
+
+    // 텍스트 생성 작업(3단계). 크기·후보 수·프롬프트 길이를 제한한다.
+    function validNewJob(job) {
+      return job.keys().hasOnly(['uid', 'type', 'prompt', 'expand', 'params', 'status', 'createdAt'])
+        && job.uid == request.auth.uid
+        && job.type == 'generate'
+        && job.status == 'queued'
+        && job.createdAt == request.time
+        && job.prompt is string && job.prompt.size() > 0 && job.prompt.size() <= 500
+        && job.expand is bool
+        && job.params.keys().hasOnly(['width', 'height', 'count', 'profileId', 'seed'])
+        && job.params.width is int && job.params.width >= 8 && job.params.width <= 256
+        && job.params.height is int && job.params.height >= 8 && job.params.height <= 256
+        && job.params.count is int && job.params.count >= 1 && job.params.count <= 4
+        && job.params.profileId is string && job.params.profileId.size() <= 100
+        && job.params.seed is int;
     }
   }
 }

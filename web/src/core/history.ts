@@ -32,7 +32,9 @@ export interface ResizeRecord {
 type HistoryEntry =
   | { readonly kind: 'pixels'; readonly changes: readonly PixelChange[] }
   | { readonly kind: 'resize'; readonly record: ResizeRecord }
-  | { readonly kind: 'structure'; readonly before: DocState; readonly after: DocState };
+  | { readonly kind: 'structure'; readonly before: DocState; readonly after: DocState }
+  /** 픽셀을 바꾸고 구성도 바꿈 (AI 레이어 확정: 아래 레이어에 합치고 AI 레이어를 지움) */
+  | { readonly kind: 'merge'; readonly changes: readonly PixelChange[]; readonly before: DocState; readonly after: DocState };
 
 /** 되돌리거나 다시 실행한 결과. `images`는 픽셀이 바뀐 그림들(구조 변경이면 비어 있음). */
 export interface UndoResult {
@@ -86,6 +88,11 @@ export class History {
     this.push({ kind: 'structure', before, after });
   }
 
+  /** 이미 적용된 픽셀 변경 + 구성 변경을 실행 취소 한 번으로 기록한다. */
+  pushMerge(changes: readonly PixelChange[], before: DocState, after: DocState): void {
+    this.push({ kind: 'merge', changes, before, after });
+  }
+
   undo(doc: PixelDocument): UndoResult | null {
     const entry = this.undoStack.pop();
     if (!entry) return null;
@@ -122,6 +129,12 @@ function apply(doc: PixelDocument, entry: HistoryEntry, direction: 'undo' | 'red
     }
     case 'structure':
       doc.restore(undo ? entry.before : entry.after);
+      return { images: [] };
+    case 'merge':
+      // 되돌릴 때는 구성을 먼저 되돌리고 픽셀을, 다시 할 때는 픽셀을 먼저.
+      if (undo) doc.restore(entry.before);
+      for (const change of entry.changes) applyEdit(change.image, change.edit, direction);
+      if (!undo) doc.restore(entry.after);
       return { images: [] };
   }
 }

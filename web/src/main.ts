@@ -29,7 +29,7 @@ async function openCloudWorkspace(
   user: CloudUser,
 ): Promise<{ workspace: Workspace; adopted: AdoptResult }> {
   const profiles = handle.cloud.profiles(user.uid, env.settings, (e) => console.warn('프로필을 Firebase에 올리지 못했습니다.', e));
-  return Workspace.cloud(env, user, profiles, handle.cloud.projects(user.uid), handle.mod.classifyCloudError);
+  return Workspace.cloud(env, user, profiles, handle.cloud.projects(user.uid), handle.mod.classifyCloudError, handle.cloud.jobs(user.uid));
 }
 
 async function start(): Promise<void> {
@@ -108,6 +108,8 @@ async function start(): Promise<void> {
       });
     },
   });
+  // 개발 서버에서만: 브라우저 자동 점검(playwright)이 앱을 만질 수 있게 둔다. 배포본에는 없다.
+  if (import.meta.env.DEV) (window as unknown as { __pixelforge: App }).__pixelforge = app;
   await app.openStartProject();
   await env.settings.set('lastOwner', workspace.owner).catch(() => undefined);
 

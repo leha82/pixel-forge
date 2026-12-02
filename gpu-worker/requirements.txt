@@ -1,0 +1,14 @@
+# pixel-forge GPU 워커 의존성 (Python 3.12, Windows, NVIDIA CUDA)
+# PyTorch는 CUDA 빌드를 따로 설치한다(README 참고):
+#   .venv\Scripts\python -m pip install torch --index-url https://download.pytorch.org/whl/cu130
+diffusers>=0.40          # Flux2KleinPipeline (FLUX.2 [klein])
+transformers>=4.57       # Qwen3 텍스트 인코더·프롬프트 보강 언어 모델
+accelerate>=1.10
+peft>=0.17               # LoRA 불러오기
+safetensors
+huggingface_hub
+firebase-admin>=7.0      # Firestore 작업 큐 (서비스 계정 키)
+pillow>=11
+numpy>=2
+proper-pixel-art>=2.0    # AI 결과를 진짜 픽셀 해상도로 복원
+pytest                   # 순수 함수 테스트

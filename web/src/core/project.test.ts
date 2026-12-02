@@ -157,3 +157,43 @@ describe('작품 저장 형식', () => {
     expect(celBelongs(meta, 'bad')).toBe(false);
   });
 });
+
+describe('AI 레이어 (3단계)', () => {
+  it('AI 레이어 정보도 저장되고 돌아온다', () => {
+    const doc = new PixelDocument(16, 24);
+    const layer = doc.addLayer()!;
+    layer.ai = { jobId: 'job123', candidate: 2, targetLayerId: 1 };
+    const structure = documentStructure(doc);
+    const meta = normalizeProjectMeta({ ...structure, id: 'p', name: 'x', profileId: '', createdAt: 1, updatedAt: 1 });
+    expect(meta.layers[1]!.ai).toEqual({ jobId: 'job123', candidate: 2, targetLayerId: 1 });
+    expect(normalizeProjectMeta({ ...meta, layers: [{ id: 1, name: 'a', visible: true, ai: { jobId: 3 } }] }).layers[0]!.ai).toBeUndefined();
+    const copy = new PixelDocument(8, 8);
+    copy.load(meta, () => undefined);
+    expect(copy.layers[1]!.ai?.jobId).toBe('job123');
+  });
+
+  it('확정(합치기)은 실행 취소 한 번으로 되돌리고 다시 한다', async () => {
+    const { History } = await import('./history');
+    const { EditRecorder } = await import('./edit');
+    const doc = new PixelDocument(4, 4);
+    const history = new History();
+    const base = doc.activeLayer;
+    const ai = doc.addLayer()!;
+    doc.image(ai.id, 1).setAt(5, 0xff0000ff);
+    const bottom = doc.image(base.id, 1);
+    const recorder = new EditRecorder(bottom);
+    recorder.paint(1, 1, 0xff0000ff);
+    const before = doc.snapshot();
+    doc.removeLayer(ai.id);
+    history.pushMerge([{ image: bottom, edit: recorder.finish()! }], before, doc.snapshot());
+    expect(doc.layers).toHaveLength(1);
+    expect(bottom.getAt(5)).toBe(0xff0000ff);
+
+    history.undo(doc);
+    expect(doc.layers).toHaveLength(2);
+    expect(bottom.getAt(5)).toBe(0);
+    history.redo(doc);
+    expect(doc.layers).toHaveLength(1);
+    expect(bottom.getAt(5)).toBe(0xff0000ff);
+  });
+});

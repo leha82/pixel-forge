@@ -11,11 +11,22 @@ export const DEFAULT_FPS = 8;
 export const MIN_FPS = 1;
 export const MAX_FPS = 24;
 
+/** AI 결과 레이어 정보 (3단계). '확정'하면 `targetLayerId` 레이어에 합쳐지고 사라진다. */
+export interface AiLayerInfo {
+  readonly jobId: string;
+  /** 몇 번째 후보인지 (1부터) */
+  readonly candidate: number;
+  /** 적용할 때의 현재 레이어 (합칠 곳) */
+  readonly targetLayerId: number;
+}
+
 /** 레이어 하나. 모든 프레임에 공통이다. 이름·보이기는 실행 취소 기록에 넣지 않는다. */
 export interface Layer {
   readonly id: number;
   name: string;
   visible: boolean;
+  /** AI 결과 레이어면 있음 (아직 확정 전) */
+  ai?: AiLayerInfo;
 }
 
 /** 프레임 하나. 이름은 `애니메이션 이름 + 같은 애니메이션 안의 순번`으로 보여 준다. */
@@ -185,7 +196,7 @@ export class PixelDocument {
    */
   load(structure: ProjectStructure, imageOf: (layerId: number, frameId: number) => PixelImage | undefined): void {
     const { width, height } = structure;
-    const layers: Layer[] = structure.layers.map((l) => ({ id: l.id, name: l.name, visible: l.visible }));
+    const layers: Layer[] = structure.layers.map((l) => ({ id: l.id, name: l.name, visible: l.visible, ...(l.ai ? { ai: { ...l.ai } } : {}) }));
     const frames: Frame[] = structure.frames.map((f) => ({ id: f.id, animation: f.animation }));
     if (layers.length === 0 || frames.length === 0) throw new RangeError('레이어와 프레임은 하나 이상 있어야 합니다.');
     this.size = { width, height };

@@ -3,7 +3,7 @@ import { LIMITS, normalizeHex, type ProfileData } from '../core/profile';
 import { MAX_CANVAS_SIZE, MIN_CANVAS_SIZE } from '../core/resize';
 import { ICONS } from './icons';
 
-export type EditorTab = 'basic' | 'palette' | 'size' | 'export';
+export type EditorTab = 'basic' | 'palette' | 'size' | 'export' | 'ai';
 
 export interface ProfileEditorOptions {
   mode: 'create' | 'edit';
@@ -23,6 +23,7 @@ const TABS: ReadonlyArray<{ tab: EditorTab; label: string }> = [
   { tab: 'palette', label: '팔레트' },
   { tab: 'size', label: '크기' },
   { tab: 'export', label: '내보내기' },
+  { tab: 'ai', label: 'AI 설정' },
 ];
 
 function escapeHtml(value: string): string {
@@ -37,7 +38,7 @@ function moveItem<T>(list: T[], index: number, delta: number): void {
 
 /**
  * 프로필 편집 창. 복사본(draft)을 고치다가 `저장`을 눌러야 반영된다.
- * 내보내기 탭은 1-e, AI 설정·레퍼런스 탭은 3·4단계에서 붙는다.
+ * 내보내기 탭은 1-e, AI 설정 탭은 3단계, 레퍼런스 탭은 4단계에서 붙는다.
  */
 export class ProfileEditor {
   private readonly dialog: HTMLDialogElement;
@@ -113,7 +114,7 @@ export class ProfileEditor {
       <form method="dialog" class="dialog-body" data-editor-form novalidate>
         <header class="dialog-head">
           <h2 id="profile-editor-title">${title}</h2>
-          <p class="muted">작품마다 다른 팔레트·크기·내보내기 규칙을 묶어 둡니다. 이 브라우저에 저장됩니다.</p>
+          <p class="muted">작품마다 다른 팔레트·크기·내보내기 규칙과 AI 설정을 묶어 둡니다. 로그인하면 Firebase에, 아니면 이 브라우저에 저장됩니다.</p>
         </header>
         <div class="tabs dialog-tabs" role="tablist" aria-label="프로필 항목">
           ${TABS.map(
@@ -165,7 +166,44 @@ export class ProfileEditor {
     if (tab === 'basic') this.renderBasic(panel);
     else if (tab === 'palette') this.renderPalette(panel);
     else if (tab === 'size') this.renderSize(panel);
-    else this.renderExport(panel);
+    else if (tab === 'export') this.renderExport(panel);
+    else this.renderAi(panel);
+  }
+
+  // ── AI 설정 (3단계) ──
+  private renderAi(panel: HTMLElement): void {
+    const ai = this.draft.ai;
+    panel.innerHTML = `
+      <p class="muted">AI 생성 때 프롬프트 보강에 쓰입니다. 짧은 한국어 요청을 이 설정에 맞는 영어 프롬프트로 바꿉니다. 이 내용은 레포가 아니라 내 계정(Firebase)에만 저장됩니다.</p>
+      <label class="field">
+        <span class="field-label">세계관·캐릭터 설정 <span class="muted">(선택, 최대 ${LIMITS.worldbook.toLocaleString()}자)</span></span>
+        <textarea class="text-input" rows="8" maxlength="${LIMITS.worldbook}" data-worldbook placeholder="예: 중세 판타지. 기사단은 은색 갑옷에 파란 망토. 주인공 아린: 짧은 갈색 머리, 초록 눈, 가죽 조끼."></textarea>
+        <span class="muted">요청에 나온 고유명사(인물·지명·종족)는 여기 적힌 외형 묘사로 바뀌어 들어갑니다.</span>
+      </label>
+      <div class="field-row">
+        <label class="field grow">
+          <span class="field-label">프롬프트 앞 문구</span>
+          <input type="text" class="text-input mono" maxlength="${LIMITS.promptAffix}" data-prefix placeholder="pixel art sprite, {W}x{H}" />
+        </label>
+      </div>
+      <div class="field-row">
+        <label class="field grow">
+          <span class="field-label">프롬프트 뒤 문구</span>
+          <input type="text" class="text-input mono" maxlength="${LIMITS.promptAffix}" data-suffix placeholder="limited palette, dark outline, transparent background" />
+        </label>
+      </div>
+      <p class="muted">비워 두면 흐린 글씨의 기본값을 씁니다. <span class="mono">{W}</span> <span class="mono">{H}</span>는 출력 크기로 바뀝니다.</p>
+    `;
+    const q = <T extends Element>(sel: string) => panel.querySelector<T>(sel)!;
+    const worldbook = q<HTMLTextAreaElement>('[data-worldbook]');
+    const prefix = q<HTMLInputElement>('[data-prefix]');
+    const suffix = q<HTMLInputElement>('[data-suffix]');
+    worldbook.value = ai.worldbook;
+    prefix.value = ai.promptPrefix;
+    suffix.value = ai.promptSuffix;
+    worldbook.addEventListener('input', () => (ai.worldbook = worldbook.value));
+    prefix.addEventListener('input', () => (ai.promptPrefix = prefix.value));
+    suffix.addEventListener('input', () => (ai.promptSuffix = suffix.value));
   }
 
   // ── 기본 ──

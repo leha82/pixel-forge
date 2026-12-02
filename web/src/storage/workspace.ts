@@ -10,6 +10,7 @@ import { defaultProfileData, normalizeStoredProfile, profileToJson, uniqueName, 
 import type { CelWrite, FailureInfo } from './autosave';
 import { Settings } from './db';
 import { IndexedDbBackend } from './indexedDbBackend';
+import type { JobService } from './jobs';
 import { LOCAL_OWNER, LocalProjects, MemoryProjects, type LocalProject, type ProjectCache } from './localProjects';
 import { MemoryBackend, ProfileLibrary, type ProfileBackend } from './profileLibrary';
 
@@ -124,6 +125,8 @@ export class Workspace {
   readonly library: ProfileLibrary;
   readonly cache: ProjectCache;
   readonly remote: RemoteProjects | null;
+  /** AI 작업 큐 (로그인했을 때만) */
+  readonly jobs: JobService | null;
   private readonly classifier: ((error: unknown) => FailureInfo) | null;
 
   private constructor(
@@ -132,7 +135,9 @@ export class Workspace {
     library: ProfileLibrary,
     remote: RemoteProjects | null,
     classify: ((error: unknown) => FailureInfo) | null,
+    jobs: JobService | null = null,
   ) {
+    this.jobs = jobs;
     this.env = env;
     this.user = user;
     this.owner = user?.uid ?? LOCAL_OWNER;
@@ -156,10 +161,11 @@ export class Workspace {
     profiles: ProfileBackend,
     remote: RemoteProjects,
     classify: (error: unknown) => FailureInfo,
+    jobs: JobService | null = null,
   ): Promise<{ workspace: Workspace; adopted: AdoptResult }> {
     const adopted = await adoptLocalWork(env, user.uid, profiles);
     const library = await ProfileLibrary.open(profiles);
-    return { workspace: new Workspace(env, user, library, remote, classify), adopted };
+    return { workspace: new Workspace(env, user, library, remote, classify, jobs), adopted };
   }
 
   get signedIn(): boolean {

@@ -8,6 +8,8 @@ export interface LayerPanelActions {
   add(): void;
   remove(id: number): void;
   move(id: number, delta: 1 | -1): void;
+  /** AI 레이어를 아래(합칠) 레이어에 합친다. */
+  confirmAi(id: number): void;
 }
 
 const THUMB_SIZE = 28;
@@ -20,7 +22,10 @@ export class LayerPanel {
   private readonly count: HTMLElement;
   private readonly buttons: Record<'add' | 'up' | 'down' | 'remove', HTMLButtonElement>;
   /** 레이어별 행 요소 (다시 그릴 때 재사용) */
-  private readonly rows = new Map<number, { li: HTMLLIElement; eye: HTMLButtonElement; thumb: HTMLCanvasElement; name: HTMLButtonElement }>();
+  private readonly rows = new Map<
+    number,
+    { li: HTMLLIElement; eye: HTMLButtonElement; thumb: HTMLCanvasElement; name: HTMLButtonElement; confirm: HTMLButtonElement }
+  >();
   /** 이름을 고치는 중인 레이어. 그동안 목록을 다시 그리지 않는다. */
   private editingId: number | null = null;
 
@@ -119,13 +124,26 @@ export class LayerPanel {
         }
       });
 
-      li.append(eye, thumb, name);
-      row = { li, eye, thumb, name };
+      const confirm = document.createElement('button');
+      confirm.type = 'button';
+      confirm.className = 'btn btn-small layer-confirm';
+      confirm.textContent = '확정';
+      confirm.addEventListener('click', () => this.actions.confirmAi(id));
+
+      li.append(eye, thumb, name, confirm);
+      row = { li, eye, thumb, name, confirm };
       this.rows.set(layer.id, row);
     }
 
-    const { li, eye, thumb, name } = row;
+    const { li, eye, thumb, name, confirm } = row;
     li.classList.toggle('is-active', active);
+    li.classList.toggle('is-ai', layer.ai !== undefined);
+    confirm.hidden = layer.ai === undefined;
+    if (layer.ai) {
+      const target = this.doc.layers.find((l) => l.id === layer.ai!.targetLayerId);
+      confirm.title = target ? `"${target.name}" 레이어에 합치기` : '아래 레이어에 합치기';
+      confirm.setAttribute('aria-label', `${layer.name} 확정 (${confirm.title})`);
+    }
     li.classList.toggle('is-hidden', !layer.visible);
     eye.setAttribute('aria-pressed', String(layer.visible));
     eye.setAttribute('aria-label', `${layer.name} 보이기`);

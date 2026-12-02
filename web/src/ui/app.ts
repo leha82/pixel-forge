@@ -1,6 +1,7 @@
 import { colorToHex, hexToColor, type Color } from '../core/color';
-import { DEFAULT_ANIMATION, DEFAULT_FPS, PixelDocument } from '../core/document';
+import { DEFAULT_ANIMATION, DEFAULT_FPS, PixelDocument, blendOver } from '../core/document';
 import { EditRecorder } from '../core/edit';
+import type { GpuStatus } from '../storage/jobs';
 import { History, type PixelChange, type UndoResult } from '../core/history';
 import { countOffPalette, nearestColor, paletteToColors, remapImage } from '../core/palette';
 import { ProfileError, defaultProfileData, presetLabel, type CanvasPreset, type Profile, type ProfileData } from '../core/profile';
@@ -23,6 +24,7 @@ import type { AdoptResult, LoadedProject, StorageEnv, Workspace } from '../stora
 import type { Tool, ToolContext } from '../tools/tool';
 import { TOOLS } from '../tools/tools';
 import { AccountMenu, type AccountAvailability } from './accountMenu';
+import { AiStudio } from './aiStudio';
 import { downloadText } from './download';
 import { ExportDialog } from './exportDialog';
 import { ConvertDialog } from './convertDialog';
@@ -93,6 +95,9 @@ export class App {
   private readonly profileEditor: ProfileEditor;
   private readonly exportDialog: ExportDialog;
   private readonly convertDialog: ConvertDialog;
+  private readonly aiStudio: AiStudio;
+  /** 연구실 GPU 상태 구독 해제 */
+  private stopGpu: (() => void) | null = null;
   private readonly projectMenu: ProjectMenu;
   private readonly accountMenu: AccountMenu;
   private readonly env: StorageEnv;
@@ -143,6 +148,10 @@ export class App {
     toast: HTMLElement;
     saveText: HTMLElement;
     saveDot: HTMLElement;
+    gpuText: HTMLElement;
+    gpuDot: HTMLElement;
+    sideTabs: HTMLButtonElement[];
+    sidePanels: HTMLElement[];
   };
 
   constructor(root: HTMLElement, env: StorageEnv, workspace: Workspace, account: AccountActions) {
@@ -171,6 +180,10 @@ export class App {
       toast: query(root, '[data-toast]'),
       saveText: query(root, '[data-save-text]'),
       saveDot: query(root, '[data-save-dot]'),
+      gpuText: query(root, '[data-gpu-text]'),
+      gpuDot: query(root, '[data-gpu-dot]'),
+      sideTabs: [...root.querySelectorAll<HTMLButtonElement>('[data-side-tab]')],
+      sidePanels: [...root.querySelectorAll<HTMLElement>('[data-side-panel]')],
     };
     // 시작할 때는 빈 새 작품. main.ts가 곧 마지막 작품을 연다(openStartProject).
     this.session = this.createSession(this.newProjectInfo(), { kind: 'new' });
@@ -239,6 +252,7 @@ export class App {
       add: () => this.changeStructure(() => this.doc.addLayer() !== null),
       remove: (id) => this.changeStructure(() => this.doc.removeLayer(id)),
       move: (id, delta) => this.changeStructure(() => this.doc.moveLayer(id, delta)),
+      confirmAi: (id) => this.confirmAiLayer(id),
     });
 
     this.framePanel = new FramePanel(query(root, '[data-frame-panel]'), this.doc, {
@@ -279,6 +293,22 @@ export class App {
         }),
       command: (command) => this.runProfileCommand(command),
     });
+    this.aiStudio = new AiStudio(query(root, '[data-ai-panel]'), {
+      context: () => ({
+        jobs: this.workspace.jobs,
+        width: this.doc.width,
+        height: this.doc.height,
+        profileId: this.library.current.id,
+        paletteCount: this.paletteColors.length,
+        locked: this.locked,
+      }),
+      apply: (image, jobId, candidate) => this.applyAiCandidate(image, jobId, candidate),
+      notify: (message) => this.showToast(message),
+      rememberJob: (id) => {
+        const key = `aiJob:${this.workspace.owner}`;
+        this.env.settings.set(key, id ?? '').catch(() => undefined);
+      },
+    });
     this.projectMenu = new ProjectMenu(query(root, '[data-project-menu]'), {
       list: () => this.workspace.listProjects(),
       open: (id) => this.exclusive(() => this.openProject(id)),
@@ -305,6 +335,7 @@ export class App {
     this.bindControls();
     this.bindSaving();
     this.bindImageImport();
+    this.bindSideTabs();
     this.applyProfile(false);
     this.setColor(this.color);
     this.selectTool(this.activeTool);
@@ -316,6 +347,7 @@ export class App {
     this.renderProjectName();
     this.renderAccount();
     this.renderSaveStatus();
+    this.connectAi();
 
     // 레이아웃이 잡힌 뒤 화면에 맞는 배율로 시작한다.
     this.shownSize = { width: this.doc.width, height: this.doc.height };
@@ -366,7 +398,7 @@ export class App {
         </div>
         <div class="topbar-right">
           <span class="chip save-chip" role="status" data-save-chip><span class="dot dot-idle" data-save-dot></span><span data-save-text>저장 · 준비 중</span></span>
-          <span class="chip"><span class="dot dot-idle"></span>연구실 GPU · 준비 중</span>
+          <span class="chip gpu-chip" role="status" data-gpu-chip><span class="dot dot-idle" data-gpu-dot></span><span data-gpu-text>연구실 GPU · 로그인 필요</span></span>
           <button type="button" class="btn" data-action="import-image" title="사진·이미지를 도트로 바꿔 새 레이어로 (끌어다 놓기 · Ctrl+V 붙여넣기도 됨)">이미지 가져오기</button>
           <button type="button" class="btn" data-action="export" title="PNG · 스프라이트 시트 + JSON">내보내기</button>
           <div data-account-menu></div>
@@ -429,10 +461,11 @@ export class App {
         <aside class="side">
           <div class="tabs" role="tablist" aria-label="오른쪽 패널">
             <button type="button" role="tab" class="tab" aria-selected="false" disabled title="레이어는 아래 패널에 있습니다">레이어</button>
-            <button type="button" role="tab" class="tab" id="side-tab-palette" aria-selected="true" aria-controls="side-palette">팔레트</button>
-            <button type="button" role="tab" class="tab" aria-selected="false" disabled title="준비 중">AI 스튜디오</button>
+            <button type="button" role="tab" class="tab" id="side-tab-palette" aria-selected="true" aria-controls="side-palette" data-side-tab="palette">팔레트</button>
+            <button type="button" role="tab" class="tab" id="side-tab-ai" aria-selected="false" aria-controls="side-ai" data-side-tab="ai" tabindex="-1">AI 스튜디오</button>
           </div>
-          <section class="side-panel" id="side-palette" role="tabpanel" aria-labelledby="side-tab-palette" data-palette-panel></section>
+          <section class="side-panel" id="side-palette" role="tabpanel" aria-labelledby="side-tab-palette" data-palette-panel data-side-panel="palette"></section>
+          <section class="side-panel" id="side-ai" role="tabpanel" aria-labelledby="side-tab-ai" data-ai-panel data-side-panel="ai" hidden></section>
         </aside>
         <input type="file" accept=".json,application/json" hidden data-profile-file />
         <input type="file" accept="image/*" hidden data-image-file />
@@ -546,6 +579,12 @@ export class App {
     });
 
     window.addEventListener('keydown', (e) => {
+      // AI 스튜디오가 보일 때 Ctrl+Enter는 어디서든 생성하기
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !this.dialogOpen && !isTypingTarget(e.target)) {
+        e.preventDefault();
+        this.aiStudio.generateShortcut();
+        return;
+      }
       if (isTypingTarget(e.target) || this.dialogOpen) return;
       if (e.target instanceof HTMLElement && e.target.closest('[role="menu"]')) return;
       const key = e.key.toLowerCase();
@@ -701,6 +740,7 @@ export class App {
     this.els.colorWell.title = locked ? '팔레트 고정 중 · 오른쪽 팔레트에서 색을 고르세요' : '현재 색 (누르면 자유 색 선택)';
     this.setColor(this.color);
 
+    this.aiStudio?.render();
     // 편집 창이 닫힌 뒤에 묻는다.
     if (offerRemap && locked) window.setTimeout(() => this.offerRemap(), 0);
   }
@@ -959,6 +999,7 @@ export class App {
    */
   private refresh(thumbs: 'all' | 'active' = 'all', changed = true): void {
     if (changed) this.session.touch();
+    this.aiStudio.render();
     const { width, height } = this.doc;
     const sizeChanged = width !== this.shownSize.width || height !== this.shownSize.height;
     this.shownSize = { width, height };
@@ -1197,6 +1238,7 @@ export class App {
         await this.openStart();
       }
       this.renderAccount();
+      this.connectAi();
       next.pushPending(this.session.info.id).catch((e: unknown) => console.warn('브라우저에 쌓인 변경을 올리지 못했습니다.', e));
 
       if (!next.user) {
@@ -1230,6 +1272,139 @@ export class App {
 
   private renderAccount(): void {
     this.accountMenu.set(this.workspace.user, this.accountAvailability);
+  }
+
+  // ── AI (3단계) ──
+
+  private bindSideTabs(): void {
+    const show = (name: string, focus: boolean) => {
+      for (const tab of this.els.sideTabs) {
+        const selected = tab.dataset.sideTab === name;
+        tab.setAttribute('aria-selected', String(selected));
+        tab.tabIndex = selected ? 0 : -1;
+        if (selected && focus) tab.focus();
+      }
+      for (const panel of this.els.sidePanels) panel.hidden = panel.dataset.sidePanel !== name;
+    };
+    for (const tab of this.els.sideTabs) {
+      tab.addEventListener('click', () => show(tab.dataset.sideTab!, false));
+      tab.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+        e.preventDefault();
+        const tabs = this.els.sideTabs;
+        const next = tabs[(tabs.indexOf(tab) + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length]!;
+        show(next.dataset.sideTab!, true);
+      });
+    }
+  }
+
+  /** 로그인 상태가 바뀌면 GPU 상태 구독·AI 작업 보기를 새로 한다. */
+  private connectAi(): void {
+    this.stopGpu?.();
+    this.stopGpu = null;
+    this.aiStudio.reset();
+    const jobs = this.workspace.jobs;
+    if (!jobs) {
+      this.renderGpu(null);
+      return;
+    }
+    this.renderGpu({ online: false, queued: 0, busy: false, model: '' }, true);
+    this.stopGpu = jobs.watchGpu((status) => {
+      this.renderGpu(status);
+      this.aiStudio.setGpu(status);
+    });
+    const owner = this.workspace.owner;
+    this.env.settings
+      .getString(`aiJob:${owner}`)
+      .then((id) => {
+        if (id && this.workspace.owner === owner) this.aiStudio.resume(id);
+      })
+      .catch(() => undefined);
+  }
+
+  private renderGpu(status: GpuStatus | null, loading = false): void {
+    const { gpuText, gpuDot } = this.els;
+    const chip = gpuText.parentElement!;
+    if (!status) {
+      gpuText.textContent = '연구실 GPU · 로그인 필요';
+      gpuDot.className = 'dot dot-idle';
+      chip.title = '로그인하면 연구실 GPU의 상태를 볼 수 있습니다.';
+    } else if (loading) {
+      gpuText.textContent = '연구실 GPU · 확인 중';
+      gpuDot.className = 'dot dot-idle';
+      chip.title = '';
+    } else if (status.online) {
+      gpuText.textContent = `연구실 GPU 온라인 · 대기 ${status.queued}건`;
+      gpuDot.className = `dot ${status.busy ? 'dot-busy' : 'dot-ok'}`;
+      chip.title = `${status.model || 'FLUX.2 klein 4B'}${status.busy ? ' · 생성 중' : ' · 쉬는 중'}`;
+    } else {
+      gpuText.textContent = '연구실 GPU 오프라인';
+      gpuDot.className = 'dot dot-warn';
+      chip.title = '워커가 꺼져 있습니다. 작업을 보내 두면 켜졌을 때 처리합니다.';
+    }
+  }
+
+  /** AI 후보를 현재 레이어 위 새 AI 레이어(현재 프레임)로 넣는다. 실행 취소 한 번. */
+  private applyAiCandidate(image: PixelImage, jobId: string, candidate: number): void {
+    if (this.stroking) return;
+    if (!this.doc.canAddLayer) {
+      this.showToast('레이어가 가득 찼습니다(32개). 레이어를 지운 뒤 다시 적용해 주세요.');
+      return;
+    }
+    this.stopPlayback();
+    const target = this.doc.activeLayer;
+    // AI 레이어 위에 적용하면 그 AI 레이어가 합칠 곳으로 삼던 레이어에 합친다.
+    const targetLayerId = target.ai?.targetLayerId ?? target.id;
+    const before = this.doc.snapshot();
+    const layer = this.doc.addLayer()!;
+    this.doc.renameLayer(layer.id, `AI · 후보 ${candidate} · #${jobId.slice(0, 6)}`);
+    layer.ai = { jobId, candidate, targetLayerId };
+    // 팔레트 고정이면 혹시 모를 팔레트 밖 색도 가장 가까운 색으로(워커가 이미 맞춰 보냄).
+    const placed = placeOnCanvas(image, this.doc.width, this.doc.height);
+    if (this.locked) remapImage(placed, this.paletteColors); // 기록은 레이어 추가 하나로 충분하다
+    this.doc.cel(layer.id, this.doc.activeFrame.id).image = placed;
+    this.history.pushStructure(before, this.doc.snapshot());
+    this.refresh();
+    this.showToast(`후보 ${candidate}을(를) AI 레이어로 넣었습니다. 다듬은 뒤 레이어의 '확정'을 누르면 합쳐집니다.`);
+  }
+
+  /** AI 레이어를 합칠 레이어(없으면 바로 아래 레이어)에 모든 프레임에 걸쳐 합치고 지운다. 실행 취소 한 번. */
+  private confirmAiLayer(id: number): void {
+    if (this.stroking) return;
+    const layers = this.doc.layers;
+    const ai = layers.find((l) => l.id === id);
+    if (!ai?.ai) return;
+    this.stopPlayback();
+    const index = layers.indexOf(ai);
+    const target = layers.find((l) => l.id === ai.ai!.targetLayerId && l.id !== id) ?? layers[index - 1];
+    if (!target) {
+      // 아래에 합칠 레이어가 없으면 AI 표시만 떼어 일반 레이어로 둔다.
+      delete ai.ai;
+      this.layerPanel.render();
+      this.session.touch();
+      this.showToast('아래에 합칠 레이어가 없어 일반 레이어로 바꿨습니다.');
+      return;
+    }
+    const changes: PixelChange[] = [];
+    for (const frame of this.doc.frames) {
+      const top = this.doc.image(ai.id, frame.id);
+      const bottom = this.doc.image(target.id, frame.id);
+      const recorder = new EditRecorder(bottom);
+      for (let y = 0; y < top.height; y++) {
+        for (let x = 0; x < top.width; x++) {
+          const color = top.get(x, y);
+          if (color >>> 24 !== 0) recorder.paint(x, y, blendOver(bottom.get(x, y), color));
+        }
+      }
+      const edit = recorder.finish();
+      if (edit) changes.push({ image: bottom, edit });
+    }
+    const before = this.doc.snapshot();
+    this.doc.removeLayer(ai.id);
+    this.doc.setActiveLayer(target.id);
+    this.history.pushMerge(changes, before, this.doc.snapshot());
+    this.refresh();
+    this.showToast(`AI 레이어를 "${target.name}" 레이어에 합쳤습니다. Ctrl+Z로 되돌릴 수 있습니다.`);
   }
 
   private renderProjectName(): void {

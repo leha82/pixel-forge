@@ -1,42 +1,58 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "pixel-forge/shared/job.schema.json",
-  "title": "AI 작업 문서 (Firestore jobs/{jobId}) — 초안",
+  "title": "AI 작업 문서 (Firestore jobs/{jobId})",
+  "description": "웹이 만들고(status: queued) 연구실 GPU 워커가 처리한다. 3단계는 type 'generate'만. 웹이 만들 수 있는 필드는 firestore.rules가 제한한다(uid·type·prompt·expand·params·status·createdAt).",
   "type": "object",
   "required": ["uid", "type", "params", "status", "createdAt"],
   "properties": {
     "uid": { "type": "string", "description": "요청한 사용자" },
     "type": {
       "type": "string",
-      "enum": ["generate", "edit", "photo2pixel", "icon", "cleanup"]
+      "enum": ["generate", "edit", "photo2pixel", "icon", "cleanup"],
+      "description": "3단계는 generate(텍스트 생성)만 처리한다"
     },
-    "prompt": { "type": "string", "description": "사용자 입력" },
-    "promptExpanded": { "type": "string", "description": "보강된 프롬프트" },
-    "baseLayerPath": { "type": "string", "description": "참조 편집의 기준 스프라이트 이미지 문서 경로 users/{uid}/images/{imageId} (edit)" },
+    "prompt": { "type": "string", "maxLength": 500, "description": "사용자 입력 (한국어 가능)" },
+    "expand": { "type": "boolean", "default": true, "description": "프롬프트 보강(프로필 세계관 설정·앞뒤 문구 반영)" },
+    "promptExpanded": { "type": "string", "description": "실제로 생성 모델에 들어간 영어 프롬프트 (워커가 적음)" },
+    "baseLayerPath": { "type": "string", "description": "참조 편집의 기준 스프라이트 이미지 문서 경로 users/{uid}/images/{imageId} (edit, 4단계)" },
     "refPaths": {
       "type": "array",
       "items": { "type": "string" },
       "maxItems": 4,
-      "description": "첨부 이미지·스타일 레퍼런스 이미지 문서 경로 (기준 포함 최대 4장)"
+      "description": "첨부 이미지·스타일 레퍼런스 이미지 문서 경로 (기준 포함 최대 4장, 4단계)"
     },
-    "maskPath": { "type": "string", "description": "편집 영역 마스크 PNG 이미지 문서 경로 (edit)" },
+    "maskPath": { "type": "string", "description": "편집 영역 마스크 PNG 이미지 문서 경로 (edit, 4단계)" },
     "params": {
       "type": "object",
       "required": ["width", "height", "count", "profileId"],
       "properties": {
-        "width": { "type": "integer", "minimum": 8, "maximum": 256 },
+        "width": { "type": "integer", "minimum": 8, "maximum": 256, "description": "출력 크기 (현재 캔버스)" },
         "height": { "type": "integer", "minimum": 8, "maximum": 256 },
-        "count": { "type": "integer", "minimum": 1, "maximum": 4, "default": 4 },
+        "count": { "type": "integer", "minimum": 1, "maximum": 4, "default": 4, "description": "후보 수" },
         "profileId": {
           "type": "string",
-          "description": "사용할 작업 프로필 ID (users/{uid}/profiles/{profileId}). 워커는 여기서 팔레트·세계관 설정·프롬프트 규칙·레퍼런스를 읽는다"
+          "description": "사용할 작업 프로필 ID (users/{uid}/profiles/{profileId}). 워커는 여기서 팔레트·세계관 설정·프롬프트 규칙을 읽는다"
         },
-        "seed": { "type": "integer" }
+        "seed": { "type": "integer", "minimum": 0, "description": "후보 i는 seed + i로 생성 (같은 요청이면 같은 결과)" }
       }
     },
     "status": { "type": "string", "enum": ["queued", "running", "done", "error"] },
-    "resultPaths": { "type": "array", "items": { "type": "string" }, "description": "후보 PNG 이미지 문서 경로들" },
-    "error": { "type": "string", "description": "실패 사유" },
-    "createdAt": { "description": "Firestore Timestamp" }
+    "stage": {
+      "type": "string",
+      "enum": ["expanding", "generating", "cleaning", "uploading"],
+      "description": "running일 때 워커가 하는 일"
+    },
+    "resultPaths": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "후보 PNG 이미지 문서 경로들 users/{uid}/images/{imageId} (kind: ai, 필드 png·width·height·jobId·candidate)"
+    },
+    "error": { "type": "string", "description": "실패 사유 (사용자에게 보여 줄 한국어)" },
+    "workerId": { "type": "string" },
+    "timings": { "type": "object", "description": "단계별 걸린 시간(초): prompt, generate, clean, total" },
+    "createdAt": { "description": "Firestore Timestamp (웹이 serverTimestamp로)" },
+    "startedAt": { "description": "Firestore Timestamp" },
+    "finishedAt": { "description": "Firestore Timestamp" }
   }
 }

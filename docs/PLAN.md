@@ -109,8 +109,9 @@ AI 결과는 항상 새 레이어로 들어오고, 사람이 손으로 보정한
 | --- | --- | --- | --- |
 | [FLUX.2 [klein] 4B](https://bfl.ai/blog/flux2-klein-towards-interactive-visual-intelligence) | 생성, 사진 재해석(참조 이미지 최대 4장) | Apache 2.0, 상업 이용 가능 | 약 13GB VRAM (연구실 서버 RTX 5000 Ada 32GB로 충분) |
 | FLUX.2 [klein] 9B · [dev] | 품질 비교 실험 | FLUX 비상업 라이선스 | 상업용 결과물에 사용 금지 |
-| [pixel-art-lora](https://huggingface.co/limbicnation/pixel-art-lora) | 4B 기반 캐릭터 스프라이트 LoRA | 확인 필요 | 투명 배경 게임 에셋에 맞춰져 있음 |
-| [proper-pixel-art](https://pypi.org/project/proper-pixel-art/) | AI 결과를 진짜 픽셀 해상도로 복원 | 확인 필요 | Python, 가벼움 |
+| [pixel-art-lora](https://huggingface.co/limbicnation/pixel-art-lora) | 4B 기반 캐릭터 스프라이트 LoRA | Apache 2.0 (모델 카드) | 투명 배경 게임 에셋에 맞춰져 있음. 문구 `pixel art sprite, …, game asset, transparent background` |
+| [proper-pixel-art](https://pypi.org/project/proper-pixel-art/) | AI 결과를 진짜 픽셀 해상도로 복원 | 확인 필요 | Python, 가벼움 (2.x API) |
+| [Qwen3-4B-Instruct-2507](https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507) | 프롬프트 보강 (한국어 → 영어 프롬프트) | Apache 2.0 | 약 8GB VRAM, 이 PC에서 실행 |
 | [pyxelate](https://github.com/sedthh/pyxelate) | 알고리즘 변환 (JS 이식 참고용) | MIT | 브라우저용으로 이식 |
 | [Pixelization](https://github.com/WuZongWei6/Pixelization) | 학습 기반 변환 | 비상업 연구용 | 실험용, 상업용 결과물에 사용 금지 |
 
@@ -196,6 +197,7 @@ GPU 서버는 Firestore의 작업 문서를 구독하는 Python 워커 하나로
 3. **GPU 워커 + 텍스트 생성**
    - Firestore 큐, AI 스튜디오 패널(텍스트 생성 모드), 프로필의 세계관 설정·프롬프트 규칙 편집, 프롬프트 보강, FLUX.2 [klein] 4B와 도트 LoRA, proper-pixel-art 정리
    - 완료 기준: 한국어로 짧게 입력하면 프로필 설정을 반영해 보강된 프롬프트로 생성한 후보 4장이 진짜 픽셀 해상도와 프로필 팔레트로 돌아온다.
+   - 구현(2026-12): 프롬프트 보강은 이 PC의 Qwen3-4B-Instruct-2507(Apache 2.0, API 비용 없음). 후보는 AI 레이어로 적용하고 레이어 목록의 `확정`으로 합친다. 자세한 결정은 CLAUDE.md "AI 텍스트 생성", 워커 설치·실행은 `gpu-worker/README.md`.
 4. **이미지 참조: 참조 편집 · 사진 변환 · 아이콘**
    - 이미지 첨부, AI 영역 브러시와 마스크 합성, 프로필 스타일 레퍼런스 세트, 아이콘 직접 생성
    - 완료 기준: 기존 캐릭터에 사진 속 검을 들려도, 칠한 영역 밖의 픽셀은 한 개도 바뀌지 않는다.

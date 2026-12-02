@@ -21,23 +21,37 @@ import {
 import {
   Bytes,
   FirestoreError,
+  Timestamp,
+  addDoc,
   collection,
   deleteDoc,
   doc,
   getDoc,
   getDocs,
   initializeFirestore,
+  onSnapshot,
   persistentLocalCache,
   persistentMultipleTabManager,
+  serverTimestamp,
   setDoc,
   writeBatch,
   type DocumentReference,
+  type DocumentSnapshot,
   type Firestore,
 } from 'firebase/firestore';
 import { normalizeProjectMeta, parseCelId, type ProjectMeta } from '../core/project';
 import type { Profile } from '../core/profile';
 import { FIREBASE_CONFIG } from '../firebaseConfig';
 import type { CelWrite, FailureInfo } from './autosave';
+import {
+  GPU_OFFLINE_AFTER_MS,
+  type GenerateRequest,
+  type GpuStatus,
+  type JobService,
+  type JobSnapshot,
+  type JobStage,
+  type JobStatus,
+} from './jobs';
 import type { Settings } from './db';
 import type { ProfileBackend } from './profileLibrary';
 
@@ -144,6 +158,119 @@ export class Cloud {
 
   projects(uid: string): CloudProjects {
     return new CloudProjects(this.db, uid);
+  }
+
+  jobs(uid: string): JobService {
+    return new CloudJobs(this.db, uid);
+  }
+}
+
+const STATUSES: readonly JobStatus[] = ['queued', 'running', 'done', 'error'];
+const STAGES: readonly JobStage[] = ['expanding', 'generating', 'cleaning', 'uploading'];
+
+function jobFrom(snap: DocumentSnapshot): JobSnapshot | null {
+  if (!snap.exists()) return null;
+  const d = snap.data();
+  const params = (d.params ?? {}) as Record<string, unknown>;
+  const num = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
+  return {
+    id: snap.id,
+    status: STATUSES.includes(d.status) ? (d.status as JobStatus) : 'error',
+    stage: STAGES.includes(d.stage) ? (d.stage as JobStage) : null,
+    prompt: typeof d.prompt === 'string' ? d.prompt : '',
+    promptExpanded: typeof d.promptExpanded === 'string' ? d.promptExpanded : null,
+    resultPaths: Array.isArray(d.resultPaths) ? d.resultPaths.filter((p: unknown): p is string => typeof p === 'string') : [],
+    error: typeof d.error === 'string' ? d.error : null,
+    width: num(params.width, 0),
+    height: num(params.height, 0),
+    count: num(params.count, 0),
+    seed: num(params.seed, 0),
+  };
+}
+
+/**
+ * AI 작업 큐. 작업 문서는 요청한 사람만 만들고 읽을 수 있다(firestore.rules).
+ * 상태·결과는 연구실 GPU 워커(Admin SDK)가 적는다.
+ */
+class CloudJobs implements JobService {
+  private readonly db: Firestore;
+  private readonly uid: string;
+
+  constructor(db: Firestore, uid: string) {
+    this.db = db;
+    this.uid = uid;
+  }
+
+  async submit(request: GenerateRequest): Promise<string> {
+    const ref = await addDoc(collection(this.db, 'jobs'), {
+      uid: this.uid,
+      type: 'generate',
+      prompt: request.prompt,
+      expand: request.expand,
+      params: {
+        width: request.width,
+        height: request.height,
+        count: request.count,
+        profileId: request.profileId,
+        seed: request.seed,
+      },
+      status: 'queued',
+      createdAt: serverTimestamp(),
+    });
+    return ref.id;
+  }
+
+  watch(id: string, onChange: (job: JobSnapshot | null) => void, onError: (error: unknown) => void): () => void {
+    return onSnapshot(doc(this.db, 'jobs', id), (snap) => onChange(jobFrom(snap)), onError);
+  }
+
+  cancel(id: string): Promise<void> {
+    return deleteDoc(doc(this.db, 'jobs', id));
+  }
+
+  async results(paths: readonly string[]): Promise<Uint8Array[]> {
+    const prefix = `users/${this.uid}/images/`;
+    return Promise.all(
+      paths.map(async (path) => {
+        // 내 이미지 문서만 읽는다(워커가 적은 경로를 그대로 믿지 않음).
+        if (!path.startsWith(prefix) || path.slice(prefix.length).includes('/')) throw new Error(`잘못된 결과 경로: ${path}`);
+        const snap = await getDoc(doc(this.db, path));
+        const png: unknown = snap.get('png');
+        if (!(png instanceof Bytes)) throw new Error(`결과 이미지가 없습니다: ${path}`);
+        return png.toUint8Array();
+      }),
+    );
+  }
+
+  watchGpu(onChange: (status: GpuStatus) => void): () => void {
+    let latest: Record<string, unknown> | null = null;
+    const emit = () => {
+      const seen = latest?.lastSeen instanceof Timestamp ? latest.lastSeen.toMillis() : 0;
+      onChange({
+        online: latest?.online === true && Date.now() - seen < GPU_OFFLINE_AFTER_MS,
+        queued: typeof latest?.queued === 'number' ? latest.queued : 0,
+        busy: typeof latest?.running === 'string' && latest.running !== '',
+        model: typeof latest?.model === 'string' ? latest.model : '',
+      });
+    };
+    // 신호가 끊겨도 알 수 있게 1분마다 다시 판단한다.
+    const timer = window.setInterval(emit, 60_000);
+    const stop = onSnapshot(
+      doc(this.db, 'gpu', 'status'),
+      (snap) => {
+        latest = snap.exists() ? snap.data() : null;
+        emit();
+      },
+      (e) => {
+        console.warn('연구실 GPU 상태를 읽지 못했습니다.', e);
+        latest = null;
+        emit();
+      },
+    );
+    return () => {
+      window.clearInterval(timer);
+      stop();
+    };
   }
 }
 
