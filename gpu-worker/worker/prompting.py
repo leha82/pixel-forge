@@ -148,7 +148,7 @@ def _apply_terms(line: str, terms: list[tuple[str, str]]) -> str:
     if "외곽선 없이" in chosen:
         line = re.sub(r",?\s*\b(thick |bold )?dark outlines?\b", "", line, flags=re.I)
     if chosen & {"2등신", "3등신"}:
-        line = re.sub(r",?\s*\b(tall (figure|proportions|stature)|realistic proportions)\b", "", line, flags=re.I)
+        line = re.sub(r",?\s*(?<!-)\b(tall (figure|proportions|stature)|realistic proportions)\b", "", line, flags=re.I)
     for _, en in terms:
         if en.lower() not in line.lower():
             line = f"{line}, {en}"

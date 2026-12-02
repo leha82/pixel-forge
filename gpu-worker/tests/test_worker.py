@@ -193,6 +193,9 @@ def test_glossary_keeps_preset_meaning():
     assert "tall figure" not in out
     assert "chibi, super-deformed 2-head-tall proportions, oversized head" in out
     assert "front view" in out and out.count("large eyes") == 1
+    # 언어 모델이 제대로 옮긴 '2-head-tall proportions'는 자르지 않는다
+    good = finalize("pixel art sprite, chibi, super-deformed 2-head-tall proportions, robe", "character", terms)
+    assert "2-head-tall proportions" in good and "2-head-," not in good
     assert "체크" not in system_prompt(PromptRules(), 24, 24, "character", terms)
     assert "2등신 → chibi" in system_prompt(PromptRules(), 24, 24, "character", terms)
 
