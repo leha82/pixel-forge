@@ -45,6 +45,7 @@ venv/
 gpu-worker/models/
 gpu-worker/cache/
 gpu-worker/outputs/
+gpu-worker/logs/
 *.safetensors
 *.ckpt
 *.pt
