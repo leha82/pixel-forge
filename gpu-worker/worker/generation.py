@@ -40,11 +40,16 @@ class ImageGenerator:
         pipe.set_progress_bar_config(disable=True)
         self._pipe = pipe
 
-    def generate(self, prompt: str, width: int, height: int, count: int, seed: int) -> list[Image.Image]:
-        """후보 `count`장. 후보마다 시드를 하나씩 늘려 같은 요청이면 같은 결과가 나온다."""
+    def generate(self, prompt: str, width: int, height: int, count: int, seed: int, kind: str = "character") -> list[Image.Image]:
+        """후보 `count`장. 후보마다 시드를 하나씩 늘려 같은 요청이면 같은 결과가 나온다.
+
+        도트 LoRA는 캐릭터 스프라이트로 학습되어 배경 장면(kind 'scene')에서는 끈다(기본 모델도 도트풍을 잘 그린다).
+        """
         import torch
 
         self.load()
+        if self.lora_id:
+            self._pipe.set_adapters(["pixel"], adapter_weights=[0.0 if kind == "scene" else config.PIXEL_LORA_SCALE])
         gw, gh = generate_size(width, height)
         generators = [torch.Generator(device="cuda").manual_seed(seed + i) for i in range(count)]
         with torch.inference_mode():

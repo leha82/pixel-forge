@@ -1571,3 +1571,70 @@ select.text-input {
   margin: 0;
   font-size: 12px;
 }
+
+/* ── AI 스튜디오: 그릴 대상 · 프롬프트 옵션 버튼 ── */
+.ai-kinds {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.ai-kind-hint {
+  font-size: 12px;
+}
+
+.ai-presets-box {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-btn);
+}
+
+.ai-presets-box > summary {
+  padding: 8px 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.ai-presets-box > summary .muted {
+  margin-left: 4px;
+  font-size: 11px;
+}
+
+.ai-presets {
+  display: grid;
+  gap: 8px;
+  padding: 0 10px 10px;
+}
+
+.ai-preset-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.ai-preset-label {
+  width: 100%;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.ai-chip {
+  min-height: 26px;
+  padding: 0 9px;
+  background: var(--bg-deepest);
+  border: 1px solid var(--border-input);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ai-chip:hover {
+  color: var(--text);
+}
+
+.ai-chip[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--ai) 18%, transparent);
+  border-color: var(--ai);
+  color: var(--ai);
+}

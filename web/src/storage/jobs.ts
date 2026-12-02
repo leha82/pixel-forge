@@ -8,8 +8,13 @@ export type JobStatus = 'queued' | 'running' | 'done' | 'error';
 /** 워커가 지금 하는 일 */
 export type JobStage = 'expanding' | 'generating' | 'cleaning' | 'uploading';
 
+/** 무엇을 그리는지: 인물·사물은 배경을 지운 스프라이트, 배경은 캔버스를 채운 장면 */
+export type SubjectKind = 'character' | 'object' | 'scene';
+export const SUBJECT_KIND_IDS: readonly SubjectKind[] = ['character', 'object', 'scene'];
+
 /** 텍스트 생성 요청 (3단계) */
 export interface GenerateRequest {
+  kind: SubjectKind;
   /** 사용자 입력 (한국어 가능) */
   prompt: string;
   /** 프롬프트 보강(프로필 설정 반영) */
@@ -24,6 +29,7 @@ export interface GenerateRequest {
 
 export interface JobSnapshot {
   id: string;
+  kind: SubjectKind;
   status: JobStatus;
   stage: JobStage | null;
   prompt: string;

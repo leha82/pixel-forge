@@ -28,9 +28,9 @@ def cmd_try(args) -> None:
 
     started = time.time()
     if args.no_expand:
-        prompt = direct_prompt(args.prompt, rules, width, height)
+        prompt = direct_prompt(args.prompt, rules, width, height, args.kind)
     else:
-        prompt = Expander(config.TEXT_MODEL).expand(args.prompt, rules, width, height)
+        prompt = Expander(config.TEXT_MODEL).expand(args.prompt, rules, width, height, args.kind)
     print(f"프롬프트 ({time.time() - started:.1f}초): {prompt}")
 
     generator = ImageGenerator()
@@ -38,13 +38,13 @@ def cmd_try(args) -> None:
     generator.load()
     print(f"모델 준비 {time.time() - t0:.1f}초")
     t0 = time.time()
-    images = generator.generate(prompt, width, height, args.count, args.seed)
+    images = generator.generate(prompt, width, height, args.count, args.seed, args.kind)
     print(f"생성 {len(images)}장 {time.time() - t0:.1f}초")
     stamp = time.strftime("%Y%m%d-%H%M%S")
     for i, image in enumerate(images, start=1):
         image.save(config.OUTPUTS_DIR / f"{stamp}-{i}-raw.png")
         t0 = time.time()
-        rgba = clean(image, width, height, palette)
+        rgba = clean(image, width, height, palette, args.kind)
         scale = max(1, 256 // max(width, height))
         Image.fromarray(rgba, "RGBA").save(config.OUTPUTS_DIR / f"{stamp}-{i}.png")
         Image.fromarray(rgba, "RGBA").resize((width * scale, height * scale), Image.NEAREST).save(config.OUTPUTS_DIR / f"{stamp}-{i}-x{scale}.png")
@@ -93,6 +93,7 @@ def main() -> None:
     t.add_argument("prompt")
     t.add_argument("--size", default="32x48", help="출력 크기 (예: 16x24)")
     t.add_argument("--count", type=int, default=4)
+    t.add_argument("--kind", choices=["character", "object", "scene"], default="character", help="인물·사물·배경")
     t.add_argument("--seed", type=int, default=0)
     t.add_argument("--no-expand", action="store_true", help="프롬프트 보강 끄기")
     t.add_argument("--worldbook", help="세계관 설정 (프로필 AI 설정 대신)")

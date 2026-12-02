@@ -20,6 +20,7 @@ from worker.pixels import (
     parse_hex,
     remove_background,
 )
+from worker.pixels import fill_canvas
 from worker.prompting import DEFAULT_PREFIX, PromptRules, direct_prompt, finalize, system_prompt
 
 BLACK, WHITE, RED = (0, 0, 0), (255, 255, 255), (255, 0, 0)
@@ -68,6 +69,12 @@ def test_crop_and_fit_bottom_center():
     # x = (8 - 3) // 2 = 2, y = 4 - 2 = 2
     assert placed[2, 2, 3] == 255 and placed[3, 4, 3] == 255
     assert placed[1, 2, 3] == 0 and placed[2, 1, 3] == 0
+
+
+def test_fit_center_anchor_for_objects():
+    content = solid(2, 2, RED)
+    placed = fit_to_canvas(content, 8, 8, "center")
+    assert placed[3, 3, 3] == 255 and placed[4, 4, 3] == 255 and placed[7, 3, 3] == 0
 
 
 def test_fit_shrinks_large_content_keeping_aspect():
@@ -150,6 +157,32 @@ def test_system_prompt_includes_profile_rules():
     assert DEFAULT_PREFIX.replace("{W}", "16").replace("{H}", "24") in system_prompt(PromptRules(), 16, 24)
 
 
+def test_scene_prompt_has_no_sprite_words_or_white_background():
+    out = finalize("pixel art sprite, seaside village at sunset, plain white background, transparent background", "scene")
+    assert out.startswith("pixel art background scene")
+    assert "white background" not in out and "transparent" not in out and "game asset" not in out
+    # 배경은 프로필의 스프라이트용 앞 문구 대신 배경용 기본값
+    rules = PromptRules(prefix="chibi pixel art sprite, {W}x{H}")
+    assert direct_prompt("숲", rules, 64, 32, "scene").startswith("pixel art background scene, 64x32, 숲")
+    assert "물건 하나만" in system_prompt(PromptRules(), 16, 16, "object")
+    assert "장소, 시점" in system_prompt(PromptRules(), 16, 16, "scene")
+
+
+def test_object_prompt_asks_single_centered_object():
+    assert "single object, centered" in finalize("pixel art sprite, silver sword", "object")
+
+
+def test_scene_fill_canvas_crops_to_aspect_and_is_opaque():
+    img = Image.new("RGB", (512, 256), (10, 20, 30))
+    img.paste((200, 0, 0), (0, 0, 128, 256))  # 왼쪽 1/4은 빨강 → 정사각 캔버스로 자르면 잘려 나간다
+    out = fill_canvas(img, 16, 16)
+    assert out.shape == (16, 16, 4)
+    assert (out[..., 3] == 255).all()
+    assert tuple(out[8, 0, :3]) == (10, 20, 30)
+    whole = clean(img, 16, 16, parse_hex(["#0a141e", "#c80000"]), "scene")
+    assert (whole[..., 3] == 255).all()
+
+
 # ── 작업 ──
 
 def job(**overrides):
@@ -167,7 +200,9 @@ def job(**overrides):
 
 def test_parse_job_ok():
     j = parse_job("j1", job())
-    assert (j.width, j.height, j.count, j.seed, j.expand) == (16, 24, 4, 7, True)
+    assert (j.width, j.height, j.count, j.seed, j.expand, j.kind) == (16, 24, 4, 7, True, "character")
+    scene = parse_job("j2", job(params={"kind": "scene", "width": 64, "height": 32, "count": 2, "profileId": "p", "seed": 1}))
+    assert scene.kind == "scene"
 
 
 @pytest.mark.parametrize(
@@ -179,6 +214,7 @@ def test_parse_job_ok():
         {"params": {"width": 4, "height": 24, "count": 4, "profileId": "p", "seed": 1}},
         {"params": {"width": 16, "height": 24, "count": 9, "profileId": "p", "seed": 1}},
         {"params": {"width": True, "height": 24, "count": 1, "profileId": "p", "seed": 1}},
+        {"params": {"kind": "map", "width": 16, "height": 24, "count": 1, "profileId": "p", "seed": 1}},
     ],
 )
 def test_parse_job_rejects(overrides):

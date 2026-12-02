@@ -152,7 +152,7 @@ def downsample(rgba: np.ndarray, width: int, height: int) -> np.ndarray:
     return out
 
 
-def fit_to_canvas(rgba: np.ndarray, width: int, height: int) -> np.ndarray:
+def fit_to_canvas(rgba: np.ndarray, width: int, height: int, anchor: str = "bottom") -> np.ndarray:
     """출력 크기(캔버스)의 그림으로. 들어가면 그대로, 크면 비율을 지켜 줄인다. 아래쪽·가운데에 놓는다."""
     h, w = rgba.shape[:2]
     if w > width or h > height:
@@ -163,7 +163,7 @@ def fit_to_canvas(rgba: np.ndarray, width: int, height: int) -> np.ndarray:
         h, w = rgba.shape[:2]
     out = np.zeros((height, width, 4), dtype=np.uint8)
     ox = (width - w) // 2  # 남는 1픽셀은 오른쪽 (웹의 크기 변경 규칙과 같음)
-    oy = height - h
+    oy = height - h if anchor == "bottom" else (height - h) // 2  # 사물은 가운데, 인물은 땅(아래)에
     out[oy : oy + h, ox : ox + w] = rgba
     return out
 
@@ -185,17 +185,38 @@ def map_to_palette(rgba: np.ndarray, palette: np.ndarray) -> np.ndarray:
     return out
 
 
-def clean(image: Image.Image, width: int, height: int, palette: np.ndarray) -> np.ndarray:
+def fill_canvas(image: Image.Image, width: int, height: int) -> np.ndarray:
+    """배경 장면: 캔버스 비율로 가운데를 잘라 캔버스를 꽉 채우게 줄인다(투명 없음)."""
+    rgba = np.asarray(image.convert("RGBA")).copy()
+    rgba[..., 3] = 255
+    h, w = rgba.shape[:2]
+    if w * height > h * width:  # 원본이 더 넓다 → 좌우를 자른다
+        cw = max(1, round(h * width / height))
+        x0 = (w - cw) // 2
+        rgba = rgba[:, x0 : x0 + cw]
+    else:
+        ch = max(1, round(w * height / width))
+        y0 = (h - ch) // 2
+        rgba = rgba[y0 : y0 + ch]
+    if rgba.shape[1] >= width and rgba.shape[0] >= height:
+        return downsample(rgba, width, height)
+    # 아주 큰 캔버스(원본보다 큼)면 가장 가까운 픽셀로 키운다.
+    return np.asarray(Image.fromarray(rgba, "RGBA").resize((width, height), Image.NEAREST)).copy()
+
+
+def clean(image: Image.Image, width: int, height: int, palette: np.ndarray, kind: str = "character") -> np.ndarray:
     """AI 결과 한 장을 출력 크기·팔레트의 도트 그림으로 정리한다.
 
     proper-pixel-art로 복원한 격자가 캔버스에 그대로 들어가면 그것을 쓴다(픽셀이 그대로 살아남음).
     더 줄여야 하면 복원본을 다시 줄이는 것보다 원본에서 바로 평균으로 줄이는 편이 덜 뭉개진다(3단계 비교).
     """
+    if kind == "scene":
+        return map_to_palette(fill_canvas(image, width, height), palette)
     pixels = crop_to_content(remove_background(true_pixels(image)))
     ph, pw = pixels.shape[:2]
     if pw > width or ph > height:
         pixels = crop_to_content(remove_background(np.asarray(image.convert("RGBA")).copy()))
-    return map_to_palette(fit_to_canvas(pixels, width, height), palette)
+    return map_to_palette(fit_to_canvas(pixels, width, height, "center" if kind == "object" else "bottom"), palette)
 
 
 def encode_png(rgba: np.ndarray) -> bytes:

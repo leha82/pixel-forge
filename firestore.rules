@@ -27,7 +27,7 @@ service cloud.firestore {
       allow read: if request.auth != null;
     }
 
-    // 텍스트 생성 작업(3단계). 크기·후보 수·프롬프트 길이를 제한한다.
+    // 텍스트 생성 작업(3단계). 크기·후보 수·프롬프트 길이를 제한한다. kind: 인물·사물·배경(없으면 인물).
     function validNewJob(job) {
       return job.keys().hasOnly(['uid', 'type', 'prompt', 'expand', 'params', 'status', 'createdAt'])
         && job.uid == request.auth.uid
@@ -36,7 +36,8 @@ service cloud.firestore {
         && job.createdAt == request.time
         && job.prompt is string && job.prompt.size() > 0 && job.prompt.size() <= 500
         && job.expand is bool
-        && job.params.keys().hasOnly(['width', 'height', 'count', 'profileId', 'seed'])
+        && job.params.keys().hasOnly(['kind', 'width', 'height', 'count', 'profileId', 'seed'])
+        && (!('kind' in job.params) || job.params.kind in ['character', 'object', 'scene'])
         && job.params.width is int && job.params.width >= 8 && job.params.width <= 256
         && job.params.height is int && job.params.height >= 8 && job.params.height <= 256
         && job.params.count is int && job.params.count >= 1 && job.params.count <= 4

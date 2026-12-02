@@ -45,12 +45,14 @@ import { FIREBASE_CONFIG } from '../firebaseConfig';
 import type { CelWrite, FailureInfo } from './autosave';
 import {
   GPU_OFFLINE_AFTER_MS,
+  SUBJECT_KIND_IDS,
   type GenerateRequest,
   type GpuStatus,
   type JobService,
   type JobSnapshot,
   type JobStage,
   type JobStatus,
+  type SubjectKind,
 } from './jobs';
 import type { Settings } from './db';
 import type { ProfileBackend } from './profileLibrary';
@@ -175,6 +177,7 @@ function jobFrom(snap: DocumentSnapshot): JobSnapshot | null {
   const num = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
   return {
     id: snap.id,
+    kind: SUBJECT_KIND_IDS.includes(params.kind as SubjectKind) ? (params.kind as SubjectKind) : 'character',
     status: STATUSES.includes(d.status) ? (d.status as JobStatus) : 'error',
     stage: STAGES.includes(d.stage) ? (d.stage as JobStage) : null,
     prompt: typeof d.prompt === 'string' ? d.prompt : '',
@@ -208,6 +211,7 @@ class CloudJobs implements JobService {
       prompt: request.prompt,
       expand: request.expand,
       params: {
+        kind: request.kind,
         width: request.width,
         height: request.height,
         count: request.count,

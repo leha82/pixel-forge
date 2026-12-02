@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 
 from . import config
 from .pixels import clean, encode_png, parse_hex
-from .prompting import Expander, PromptRules, direct_prompt
+from .prompting import KINDS, Expander, PromptRules, direct_prompt
 
 
 class JobError(Exception):
@@ -35,6 +35,7 @@ class GenerateJob:
     count: int
     profile_id: str
     seed: int
+    kind: str = "character"
 
 
 def parse_job(job_id: str, data: dict) -> GenerateJob:
@@ -51,6 +52,9 @@ def parse_job(job_id: str, data: dict) -> GenerateJob:
     prompt = data.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > config.MAX_PROMPT:
         raise JobError("프롬프트가 비었거나 너무 깁니다.")
+    kind = params.get("kind", "character")
+    if kind not in KINDS:
+        raise JobError("그릴 대상(인물·사물·배경) 값이 올바르지 않습니다.")
     uid = data.get("uid")
     if not isinstance(uid, str) or not uid:
         raise JobError("요청한 사용자가 없습니다.")
@@ -64,6 +68,7 @@ def parse_job(job_id: str, data: dict) -> GenerateJob:
         count=integer(params.get("count"), 1, config.MAX_COUNT, "후보 수"),
         profile_id=str(params.get("profileId") or ""),
         seed=integer(params.get("seed", 0), 0, 2**31 - 1, "시드"),
+        kind=kind,
     )
 
 
@@ -178,22 +183,22 @@ class Worker:
             palette = parse_hex([c.get("hex", "") for c in ((profile or {}).get("palette") or {}).get("colors") or [] if isinstance(c, dict)])
 
             # 1) 프롬프트 보강
-            prompt = direct_prompt(job.prompt, rules, job.width, job.height)
+            prompt = direct_prompt(job.prompt, rules, job.width, job.height, job.kind)
             if job.expand:
                 try:
-                    prompt = self.expander.expand(job.prompt, rules, job.width, job.height)
+                    prompt = self.expander.expand(job.prompt, rules, job.width, job.height, job.kind)
                 except Exception as e:  # noqa: BLE001 — 보강이 안 되면 보강 없이 간다
                     print(f"[worker] 프롬프트 보강 실패, 보강 없이 진행: {e}")
             self._update(job_id, {"promptExpanded": prompt, "stage": "generating"})
             t_prompt = time.time()
 
             # 2) 생성
-            images = self.generator.generate(prompt, job.width, job.height, job.count, job.seed)
+            images = self.generator.generate(prompt, job.width, job.height, job.count, job.seed, job.kind)
             t_generate = time.time()
 
             # 3) 픽셀 정리 · 팔레트 고정
             self._update(job_id, {"stage": "cleaning"})
-            cleaned = [clean(image, job.width, job.height, palette) for image in images]
+            cleaned = [clean(image, job.width, job.height, palette, job.kind) for image in images]
             t_clean = time.time()
 
             # 4) 결과 올리기 (이미지 문서, 1장에 1문서)
@@ -206,6 +211,7 @@ class Worker:
                     ref,
                     {
                         "kind": "ai",
+                        "subject": job.kind,
                         "jobId": job_id,
                         "candidate": i + 1,
                         "width": job.width,

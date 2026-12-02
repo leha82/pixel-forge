@@ -27,6 +27,12 @@
       "type": "object",
       "required": ["width", "height", "count", "profileId"],
       "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["character", "object", "scene"],
+          "default": "character",
+          "description": "그릴 대상: 인물·사물은 배경을 지운 스프라이트, 배경(scene)은 캔버스를 꽉 채운 장면"
+        },
         "width": { "type": "integer", "minimum": 8, "maximum": 256, "description": "출력 크기 (현재 캔버스)" },
         "height": { "type": "integer", "minimum": 8, "maximum": 256 },
         "count": { "type": "integer", "minimum": 1, "maximum": 4, "default": 4, "description": "후보 수" },

@@ -8,6 +8,7 @@ import {
   type JobSnapshot,
   type JobStage,
 } from '../storage/jobs';
+import { PRESETS, STYLE_PRESETS, SUBJECT_KINDS, hasPhrase, togglePhrase, type PresetGroup, type SubjectKind } from './promptPresets';
 
 /** 지금 작업 공간·작품에서 읽는 값 */
 export interface AiStudioContext {
@@ -29,7 +30,7 @@ export interface AiStudioActions {
 }
 
 const MODES = [
-  { id: 'text', label: '텍스트 생성', hint: '글로 설명하면 스프라이트 후보를 만듭니다.', ready: true },
+  { id: 'text', label: '텍스트 생성', hint: '글로 설명하면 도트 그림 후보를 만듭니다.', ready: true },
   { id: 'edit', label: '참조 편집', hint: '', ready: false },
   { id: 'photo', label: '사진 변환', hint: '', ready: false },
   { id: 'icon', label: '아이콘', hint: '', ready: false },
@@ -68,7 +69,12 @@ export class AiStudio {
     resultActions: HTMLElement;
     apply: HTMLButtonElement;
     again: HTMLButtonElement;
+    kinds: HTMLButtonElement[];
+    kindHint: HTMLElement;
+    presets: HTMLElement;
   };
+  /** 그릴 대상 (인물·사물·배경) */
+  private kind: SubjectKind = 'character';
   private gpu: GpuStatus | null = null;
   private job: JobSnapshot | null = null;
   private stopWatch: (() => void) | null = null;
@@ -92,10 +98,21 @@ export class AiStudio {
       <p class="muted ai-hint">${MODES[0].hint}</p>
       <p class="ai-note" data-ai-login hidden>로그인하면 연구실 GPU로 생성할 수 있습니다. 오른쪽 위 <b>로그인</b>을 눌러 주세요.</p>
       <div class="ai-form" data-ai-form>
+        <div class="field">
+          <span class="field-label" id="ai-kind-label">무엇을 그리나요?</span>
+          <div class="segmented ai-kinds" role="radiogroup" aria-labelledby="ai-kind-label">
+            ${SUBJECT_KINDS.map((k) => `<button type="button" class="segment" role="radio" data-ai-kind="${k.id}" title="${k.hint}">${k.label}</button>`).join('')}
+          </div>
+          <span class="muted ai-kind-hint" data-ai-kind-hint></span>
+        </div>
         <label class="field">
           <span class="field-label">무엇을 그릴까요?</span>
-          <textarea class="text-input" rows="3" maxlength="${MAX_PROMPT_LENGTH}" data-ai-prompt placeholder="예: 검은 망토를 두른 여자 마법사, 정면, 지팡이"></textarea>
+          <textarea class="text-input" rows="3" maxlength="${MAX_PROMPT_LENGTH}" data-ai-prompt></textarea>
         </label>
+        <details class="ai-presets-box">
+          <summary>프롬프트 옵션 <span class="muted">누르면 붙고, 다시 누르면 빠집니다</span></summary>
+          <div class="ai-presets" data-ai-presets></div>
+        </details>
         <label class="check"><input type="checkbox" data-ai-expand checked /> 프롬프트 보강 · 프로필 설정 반영</label>
         <div class="ai-expanded mono" data-ai-expanded aria-live="polite"></div>
         <div class="ai-cards">
@@ -139,7 +156,22 @@ export class AiStudio {
       resultActions: q('[data-ai-result-actions]'),
       apply: q('[data-ai-apply]'),
       again: q('[data-ai-again]'),
+      kinds: [...root.querySelectorAll<HTMLButtonElement>('[data-ai-kind]')],
+      kindHint: q('[data-ai-kind-hint]'),
+      presets: q('[data-ai-presets]'),
     };
+    for (const button of this.els.kinds) {
+      button.addEventListener('click', () => this.setKind(button.dataset.aiKind as SubjectKind));
+    }
+    this.els.kinds[0]!.parentElement!.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      e.preventDefault();
+      const ids = SUBJECT_KINDS.map((k) => k.id);
+      const next = ids[(ids.indexOf(this.kind) + (e.key === 'ArrowRight' ? 1 : -1) + ids.length) % ids.length]!;
+      this.setKind(next);
+      this.els.kinds.find((b) => b.dataset.aiKind === next)?.focus();
+    });
+    this.setKind(this.kind);
     this.els.generate.addEventListener('click', () => void this.submit(this.els.prompt.value, this.els.expand.checked, Number(this.els.count.value)));
     this.els.prompt.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -147,7 +179,10 @@ export class AiStudio {
         this.els.generate.click();
       }
     });
-    this.els.prompt.addEventListener('input', () => this.renderForm());
+    this.els.prompt.addEventListener('input', () => {
+      this.renderForm();
+      this.syncPresets();
+    });
     this.els.cancel.addEventListener('click', () => void this.cancel());
     this.els.apply.addEventListener('click', () => {
       const image = this.candidates[this.selected];
@@ -155,10 +190,63 @@ export class AiStudio {
     });
     this.els.again.addEventListener('click', () => {
       const job = this.job;
-      if (job) void this.submit(job.prompt, this.els.expand.checked, job.count || Number(this.els.count.value));
+      if (job) void this.submit(job.prompt, this.els.expand.checked, job.count || Number(this.els.count.value), job.kind);
     });
     this.renderExpanded();
     this.render();
+  }
+
+  /** 그릴 대상을 바꾸면 안내·예시·옵션 버튼도 바뀐다. */
+  private setKind(kind: SubjectKind): void {
+    this.kind = kind;
+    const info = SUBJECT_KINDS.find((k) => k.id === kind)!;
+    for (const button of this.els.kinds) {
+      const checked = button.dataset.aiKind === kind;
+      button.setAttribute('aria-checked', String(checked));
+      button.tabIndex = checked ? 0 : -1;
+    }
+    this.els.kindHint.textContent = info.hint;
+    this.els.prompt.placeholder = info.placeholder;
+    this.renderPresets();
+  }
+
+  private renderPresets(): void {
+    const groups: PresetGroup[] = [...PRESETS[this.kind], STYLE_PRESETS];
+    this.els.presets.replaceChildren(
+      ...groups.map((group) => {
+        const row = document.createElement('div');
+        row.className = 'ai-preset-group';
+        row.setAttribute('role', 'group');
+        row.setAttribute('aria-label', group.label);
+        const label = document.createElement('span');
+        label.className = 'ai-preset-label';
+        label.textContent = group.label;
+        row.append(label);
+        for (const phrase of group.options) {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = 'ai-chip';
+          chip.textContent = phrase;
+          chip.dataset.phrase = phrase;
+          chip.addEventListener('click', () => {
+            this.els.prompt.value = togglePhrase(this.els.prompt.value, phrase).slice(0, MAX_PROMPT_LENGTH);
+            this.syncPresets();
+            this.renderForm();
+          });
+          row.append(chip);
+        }
+        return row;
+      }),
+    );
+    this.syncPresets();
+  }
+
+  /** 프롬프트에 들어 있는 문구의 버튼을 눌린 상태로 */
+  private syncPresets(): void {
+    const prompt = this.els.prompt.value;
+    for (const chip of this.els.presets.querySelectorAll<HTMLButtonElement>('.ai-chip')) {
+      chip.setAttribute('aria-pressed', String(hasPhrase(prompt, chip.dataset.phrase!)));
+    }
   }
 
   /** 작품·프로필·로그인 상태가 바뀌었을 때 */
@@ -211,7 +299,7 @@ export class AiStudio {
     this.els.expanded.classList.toggle('is-empty', !text);
   }
 
-  private async submit(prompt: string, expand: boolean, count: number): Promise<void> {
+  private async submit(prompt: string, expand: boolean, count: number, kind: SubjectKind = this.kind): Promise<void> {
     const ctx = this.actions.context();
     const text = prompt.trim().slice(0, MAX_PROMPT_LENGTH);
     if (!ctx.jobs || text === '' || this.pending) return;
@@ -219,6 +307,7 @@ export class AiStudio {
     this.renderForm();
     try {
       const id = await ctx.jobs.submit({
+        kind,
         prompt: text,
         expand,
         width: ctx.width,
